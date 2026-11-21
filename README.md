@@ -35,6 +35,9 @@ Starting out as a 1-month proof-of-concept, RetroEngine now implements a fully f
 
 > **Developer Note**: RetroEngine was originally built during an intensive 1-month crunch as an architectural proof-of-concept and "software sprint." Expect bugs, unoptimized code paths, and areas ready for community refinement!
 
+- **Month 1**: Development officially began October 1st, and RetroEngine successfully made it to BETA 1 on November 1st, within the first month of development.
+- **Month 2**: The goal is to have at least a 1.0rc out by the end of month 2.
+
 ---
 
 ## Getting Started
@@ -60,7 +63,7 @@ Starting out as a 1-month proof-of-concept, RetroEngine now implements a fully f
 
 **This was a test of my will and eagerness to get back into the workflow. I welcome feedback and public contributions to the software.**
 
-- All public contributions and Pull Requests should target the beta-test staging branch.
+- All public contributions and Pull Requests should target main.
 - Standard branch protections are enabled on main to ensure code quality and stability.
 
 ---
