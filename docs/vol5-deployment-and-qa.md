@@ -87,7 +87,11 @@ The jlinked runtime contains only what the engine needs:
 `java.base, java.desktop, java.logging, jdk.unsupported, jdk.zipfs, jdk.compiler` (javac, for scripts and mods).
 
 **Mac signing (MAC SIGNING row).** By default a macOS export gets an ad-hoc signature, which Gatekeeper blocks on
-other Macs until the player right-clicks > Open. The editor looks for "Developer ID Application" certificates in your
+other Macs when the game is downloaded straight from a browser. On macOS 15 and later the player opens it once, then
+clicks **Open Anyway** in System Settings > Privacy & Security. On macOS 13 and 14, right-click > Open still works.
+Games installed through Steam or the itch.io app usually aren't flagged at all.
+
+Signing with a Developer ID removes the warning. The editor looks for "Developer ID Application" certificates in your
 login keychain (you need a paid Apple Developer Program membership) and the row's CHANGE button cycles through:
 
 - **AD-HOC**: the default; fine for your own Mac.

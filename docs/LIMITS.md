@@ -45,7 +45,8 @@ PBR. These are planned for 1.0.x and 1.1.
 ## Platforms
 
 - **macOS** (Apple Silicon, macOS 13+): first-class. Exported games are ad-hoc signed unless you export with a
-  Developer ID certificate (see Volume 5 §1.2). Ad-hoc games open on other Macs only through right-click > Open.
+  Developer ID certificate (see Volume 5 §1.2). On other Macs an ad-hoc game is blocked until the player allows it (see
+  Volume 5 §1.2).
 - **Windows** (Vulkan 1.3): supported.
 - **Linux**: experimental. CI runs the tests, but it hasn't run on real hardware. Wayland ignores the window icon.
 

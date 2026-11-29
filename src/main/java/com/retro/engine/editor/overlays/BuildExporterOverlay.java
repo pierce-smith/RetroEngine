@@ -204,8 +204,8 @@ public final class BuildExporterOverlay {
         } else if (signIdentity() == null) {
             value = "AD-HOC (UNSIGNED FOR DISTRIBUTION)";
             hint = macIdentities.isEmpty()
-                ? "NO DEVELOPER ID CERTIFICATE IN KEYCHAIN: OTHER MACS MUST RIGHT-CLICK > OPEN"
-                : "OTHER MACS MUST RIGHT-CLICK > OPEN; CHANGE TO SIGN WITH YOUR DEVELOPER ID";
+                ? "NO DEVELOPER ID CERTIFICATE: OTHER MACS NEED OPEN ANYWAY IN PRIVACY & SECURITY"
+                : "OTHER MACS NEED OPEN ANYWAY IN PRIVACY & SECURITY; CHANGE TO SIGN";
             hintColor = EditorTheme.YELLOW;
         } else if (!notarize()) {
             value = "SIGN: " + signIdentity().replace("Developer ID Application: ", "").toUpperCase();

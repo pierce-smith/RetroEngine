@@ -97,7 +97,7 @@ public final class StandaloneExporter {
         public final File iconFile;
         /**
          * macOS only: a "Developer ID Application: ..." identity to sign with (see {@link MacSigning}); null keeps the
-         * ad-hoc signature, which other Macs block until the player right-clicks > Open.
+         * ad-hoc signature, which other Macs block until the player allows it in System Settings > Privacy & Security.
          */
         public final String macSignIdentity;
         /** macOS only, with {@link #macSignIdentity}: a notarytool keychain profile to notarize with; null skips it. */
