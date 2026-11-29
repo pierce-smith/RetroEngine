@@ -151,6 +151,26 @@ public final class StandaloneExporter {
     private final Progress progress;
     private final boolean nativeHost;
 
+    /**
+     * Shown after a Windows export that used jpackage's prebuilt launcher (no JDK installed, or exporting from another
+     * OS). On a Windows 11 PC with Smart App Control on, that unsigned launcher was blocked from starting, while
+     * jpackage's own output ran. RetroEngine can't sign Windows exports yet. Plain text: no quotes or apostrophes,
+     * which the native message box can't show.
+     */
+    public static final String SMART_APP_CONTROL_WARNING =
+        "This Windows build uses a prebuilt launcher, because it was not made by jpackage on Windows (no JDK 25 "
+        + "was found, or the export ran on another OS).\n\n"
+        + "On Windows 11 PCs with Smart App Control turned on, Windows can block this launcher from starting, "
+        + "and the player only sees a Windows notice saying the app was blocked. RetroEngine cannot sign Windows "
+        + "games yet.\n\n"
+        + "To avoid it, export on Windows with JDK 25 installed and JAVA_HOME set to it: the launcher is then built "
+        + "by jpackage. Test the game on a PC with Smart App Control on before you share it.";
+
+    private boolean usedPrebuiltWindowsLauncher;
+
+    /** True after an export whose Windows .exe is jpackage's prebuilt launcher; see {@link #SMART_APP_CONTROL_WARNING}. */
+    public boolean usedPrebuiltWindowsLauncher() { return usedPrebuiltWindowsLauncher; }
+
     public StandaloneExporter(Request request, Progress progress) {
         this.req = request;
         this.progress = progress;
@@ -329,6 +349,7 @@ public final class StandaloneExporter {
         }
         if (!nativeHost) jdkTool("jlink");
         byte[] windowsLauncher = !useJpackage && req.platform == Platform.WINDOWS ? windowsLauncher() : null;
+        usedPrebuiltWindowsLauncher = windowsLauncher != null;
         if (!hasTargetNatives()) {
             throw new IOException("This editor build has no " + req.platform.label + " native libraries (packaged editors ship "
                 + "their own OS's natives only). Export from the editor running on " + req.platform.label + " instead.");

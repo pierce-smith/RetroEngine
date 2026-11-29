@@ -107,6 +107,10 @@ public class NativeFileDialog {
         TinyFileDialogs.tinyfd_messageBox(title != null ? title : "Error", dialogSafe(message), "ok", "error", 1);
     }
 
+    public static void showWarning(String title, String message) {
+        TinyFileDialogs.tinyfd_messageBox(title != null ? title : "Warning", dialogSafe(message), "ok", "warning", 1);
+    }
+
     public static void showInfo(String title, String message) {
         TinyFileDialogs.tinyfd_messageBox(title != null ? title : "Info", dialogSafe(message), "ok", "info", 1);
     }

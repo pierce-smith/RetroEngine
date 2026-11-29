@@ -537,8 +537,21 @@ tasks.register("packageEditor") {
     doLast {
         val type = installerType.get()
         val destDir = dest.get().asFile
-        // jpackage fails if its output already exists
-        destDir.listFiles { f -> f.name.startsWith(editorAppName) }?.forEach { it.deleteRecursively() }
+        // jpackage fails if its output already exists. Only its own outputs go (the app image, and installers named
+        // <app>-<version>.<ext>), so other files kept in build/dist, such as release zips, survive. jpackage leaves the
+        // Windows launcher read-only, which File.delete can't remove, so everything is made writable first
+        val installerExts = setOf("dmg", "pkg", "msi", "exe", "deb", "rpm")
+        val stale = destDir.listFiles { f ->
+            f.name == editorAppName || f.name == "$editorAppName.app"
+                || (f.isFile && f.name.startsWith("$editorAppName-") && f.extension.lowercase() in installerExts)
+        }.orEmpty()
+        for (old in stale) {
+            old.walkBottomUp().forEach { it.setWritable(true) }
+            if (!old.deleteRecursively() || old.exists()) {
+                throw GradleException("Could not delete the previous build at ${old.absolutePath}. Close anything running " +
+                    "from it (the editor, a game it exported) and run packageEditor again.")
+            }
+        }
         destDir.mkdirs()
 
         val cmd = mutableListOf(

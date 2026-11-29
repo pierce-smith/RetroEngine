@@ -432,13 +432,21 @@ public final class BuildExporterOverlay {
         setStatus("STARTING EXPORT", false, 0.01f);
         Thread worker = new Thread(() -> {
             try {
-                File out = new StandaloneExporter(request, (f, msg) -> setStatus(msg, false, f)).export();
+                StandaloneExporter exporter = new StandaloneExporter(request, (f, msg) -> setStatus(msg, false, f));
+                File out = exporter.export();
                 setStatus("BUILD READY: " + out.getAbsolutePath(), false, 1.0f);
                 System.out.println("[Exporter] Build ready: " + out.getAbsolutePath());
+                if (exporter.usedPrebuiltWindowsLauncher()) {
+                    System.out.println("[Exporter] WARNING: " + StandaloneExporter.SMART_APP_CONTROL_WARNING.replace("\n\n", " "));
+                    NativeFileDialog.showWarning("Export Standalone Build",
+                        "Build ready:\n" + out.getAbsolutePath() + "\n\n" + StandaloneExporter.SMART_APP_CONTROL_WARNING);
+                }
             } catch (Exception e) {
                 String msg = (e.getMessage() != null) ? e.getMessage() : e.toString();
                 System.err.println("[Exporter] Export failed: " + msg);
                 setStatus("EXPORT FAILED: " + msg, true, 1.0f);
+                // The status line truncates long messages, so the whole reason also goes in a native dialog
+                NativeFileDialog.showError("Export Standalone Build", "Export failed:\n" + msg);
             } finally {
                 running = false;
             }

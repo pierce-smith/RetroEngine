@@ -47,7 +47,10 @@ PBR. These are planned for 1.0.x and 1.1.
 - **macOS** (Apple Silicon, macOS 13+): first-class. Exported games are ad-hoc signed unless you export with a
   Developer ID certificate (see Volume 5 §1.2). On other Macs an ad-hoc game is blocked until the player allows it (see
   Volume 5 §1.2).
-- **Windows** (Vulkan 1.3): supported.
+- **Windows** (Vulkan 1.3): supported. Exported games aren't signed. A game exported without a JDK (the downloaded
+  editor with no JDK 25 and JAVA_HOME, or an export made on another OS) uses a prebuilt launcher, which Windows 11's
+  Smart App Control blocked from starting on our test PC. The editor warns after such an export. Exporting on Windows
+  with JDK 25 and JAVA_HOME set builds the launcher with jpackage instead, which ran there (Volume 5 §1.2).
 - **Linux**: experimental. CI runs the tests, but it hasn't run on real hardware. Wayland ignores the window icon.
 
 ## Scripting and API

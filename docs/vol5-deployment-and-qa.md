@@ -63,6 +63,17 @@ Everything else ships, including the `<Scene>.navmesh` files the NavMesh baker w
 > limitation, not ours. Windows is the exception: the exporter assembles the same app image `jpackage` would, from
 > the launcher in the target JDK's `jdk.jpackage.jmod` (or the copy in the packaged Windows editor).
 
+**Windows Smart App Control.** Windows exports aren't signed. On a Windows 11 PC with Smart App Control on, the
+prebuilt launcher used without `jpackage` (right-hand column above) was blocked from starting ("An Application
+Control policy has blocked this file"), and the player only sees Windows' own notice. A launcher built by `jpackage`
+on the same PC ran. So when the exporter uses the prebuilt launcher for a Windows target, the editor says so in a
+warning dialog after the export. To get a `jpackage` launcher, export on Windows with JDK 25 installed and `JAVA_HOME`
+set to it (the packaged editor's own runtime has no `jpackage`). Either way, try the game on a PC with Smart App
+Control on before sharing it.
+
+**Export errors.** A failed export shows its full reason in a native error dialog as well as the status line, which
+cuts long messages off.
+
 **Cross-OS target JDK.** Pick a folder with the target platform's `.jmod` files, either a JDK home containing
 `jmods/` or a standalone jmods package. JDK 24+ builds such as Temurin leave `jmods/` out of the JDK download and
 offer the jmods package separately.
