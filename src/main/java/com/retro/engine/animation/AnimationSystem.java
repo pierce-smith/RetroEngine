@@ -21,7 +21,7 @@ import java.util.Map;
 public class AnimationSystem {
 
     // Pre-allocated scratchpad matrices and vectors for zero per-frame JVM allocations
-    // Sized to the whole skeleton (grown on demand): bones past the 64-slot GPU palette still carry their children
+    // Sized to the whole skeleton (grown on demand): bones past the MAX_BONES GPU palette still carry their children
     private float[][] worldBoneTransforms = new float[AnimatorComponent.MAX_BONES][16];
     private float[][] localBoneTransforms = new float[AnimatorComponent.MAX_BONES][16];
     private final float[] preLocalScratch = new float[16];
@@ -109,7 +109,7 @@ public class AnimationSystem {
     }
 
     /**
-     * Overwrites the full 64-matrix palette with the skeleton's bind pose (world bind * inverse bind
+     * Overwrites the full MAX_BONES palette with the skeleton's bind pose (world bind * inverse bind
      * offset, which is identity for a consistently rigged mesh), with any editor pose edits
      * ({@link AnimatorComponent#editPoseLocal}) replacing their bones' bind transforms. Slots beyond the skeleton's bone count
      * are set to identity so no stale keyframe matrices survive. The palette is re-streamed to the GPU

@@ -1,5 +1,9 @@
 #include <metal_stdlib>
+
 using namespace metal;
+
+// Highest bone index in a palette; keep in step with AnimatorComponent.MAX_BONES - 1
+constant uint MAX_BONE_ID = 127u;
 
 // Lit 3D scene pass: 22-float static / 30-float skinned vertex strides, multi-light Blinn-Phong or Gouraud shading
 // (Directional, Point, Spot), tangent-space normal mapping, specular/roughness, lightmap/AO and emissive
@@ -7,6 +11,20 @@ using namespace metal;
 //
 // Every draw reads its resources from a Metal 3 argument buffer table bound once per encoder at buffer(0);
 // the draw's [[base_instance]] selects its DrawArgs entry, so draws issue no per-draw binding calls.
+
+// Material textures pick their mip here, so Metal and Vulkan (blinn_phong.frag, same math) choose the same level.
+// The level comes from the larger of the two screen-axis footprints, plus up to one extra level that ramps in as texels
+// shrink below a pixel. Without it, detail that lands near one texel per pixel (a fine checker on a floor seen at a low
+// angle) beats into moiré that crawls toward the horizon. Magnified texels (level below 0) stay hard squares
+constant float MINIFY_SOFTEN = 1.0;
+
+static float4 sampleMaterial(texture2d<float> t, sampler s, float2 uv) {
+    float2 size = float2(t.get_width(), t.get_height());
+    float2 dx = dfdx(uv * size), dy = dfdy(uv * size);
+    float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
+    lod += MINIFY_SOFTEN * clamp(lod, 0.0, 1.0);
+    return t.sample(s, uv, level(lod));
+}
 
 // Per-frame local light block, written once per frame by MetalUniformStream.writeLightBlock and referenced from every
 // draw's Uniforms.localLights. Array sizes are SceneLights.MAX_POINT_LIGHTS / MAX_SPOT_LIGHTS.
@@ -134,7 +152,7 @@ float3 computeShadingNormal(float3 N, VertexOut in, constant Uniforms& u,
     float handedness = (dot(cross(N, T), in.bitangent) < 0.0) ? -1.0 : 1.0;
     float3 B = cross(N, T) * handedness;
 
-    float3 tangentNormal = normalMap.sample(smp, in.uv).xyz * 2.0 - 1.0;
+    float3 tangentNormal = sampleMaterial(normalMap, smp, in.uv).xyz * 2.0 - 1.0;
     tangentNormal.xy *= u.surface.z;
     return normalize(float3x3(T, B, N) * tangentNormal);
 }
@@ -244,10 +262,10 @@ vertex VertexOut vertexMain(uint vertexID [[vertex_id]],
             float4 w = float4(vertices[idx+26], vertices[idx+27], vertices[idx+28], vertices[idx+29]);
             float totalWeight = w.x + w.y + w.z + w.w;
             if (totalWeight > 0.001) {
-                float4x4 skin = bones[min(boneIds[idx+22], 63u)] * w.x
-                              + bones[min(boneIds[idx+23], 63u)] * w.y
-                              + bones[min(boneIds[idx+24], 63u)] * w.z
-                              + bones[min(boneIds[idx+25], 63u)] * w.w;
+                float4x4 skin = bones[min(boneIds[idx+22], MAX_BONE_ID)] * w.x
+                              + bones[min(boneIds[idx+23], MAX_BONE_ID)] * w.y
+                              + bones[min(boneIds[idx+24], MAX_BONE_ID)] * w.z
+                              + bones[min(boneIds[idx+25], MAX_BONE_ID)] * w.w;
                 skin = skin * (1.0 / totalWeight);
                 localPos = skin * localPos;
                 localNorm = (skin * float4(localNorm, 0.0)).xyz;
@@ -347,7 +365,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
     if (uniforms.isUnlit == 2u) {
         float4 tex;
         if ((uniforms.materialMask & MAT_ALBEDO) != 0u) {
-            tex = args.albedo.sample(smp, in.uv);
+            tex = sampleMaterial(args.albedo, smp, in.uv);
         } else {
             float2 c = in.uv * 2.0 - 1.0;
             float soft = saturate(1.0 - dot(c, c));
@@ -411,7 +429,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
     // Same rules as blinn_phong.frag: albedo alpha drives the cutout and output alpha, and vertex color tints rgb
     // only when it is non-black
     uint mask = uniforms.materialMask;
-    float4 texColor = ((mask & MAT_ALBEDO) != 0u) ? args.albedo.sample(smp, in.uv) : float4(1.0);
+    float4 texColor = ((mask & MAT_ALBEDO) != 0u) ? sampleMaterial(args.albedo, smp, in.uv) : float4(1.0);
     // Decals blend by coverage instead of cutting out. Skinned decals keep whole triangles, so the box edge is enforced
     // here, and vertex alpha carries the fade on steep or receding surfaces
     bool decal = (uniforms.passFlags & PASS_DECAL) != 0u;
@@ -461,13 +479,13 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         N = computeShadingNormal(geomN, in, uniforms, args.normalMap, smp);
 
         // Specular/roughness map: R = specular mask, G = roughness multiplier (absent map = scalar material values)
-        float4 specSample = ((mask & MAT_SPECULAR) != 0u) ? args.specularMap.sample(smp, in.uv) : float4(1.0);
+        float4 specSample = ((mask & MAT_SPECULAR) != 0u) ? sampleMaterial(args.specularMap, smp, in.uv) : float4(1.0);
         float specularStrength = uniforms.surface.x * specSample.r;
         float roughness = clamp(uniforms.surface.y * specSample.g, 0.0, 1.0);
         float shininess = exp2(10.0 * (1.0 - roughness) + 1.0); // 2 (rough) .. 2048 (mirror-like)
 
         // Lightmap / AO on the second UV set modulates the ambient (indirect) term
-        float3 lightmap = ((mask & MAT_LIGHTMAP) != 0u) ? args.lightmap.sample(smp, in.uv2).rgb : float3(1.0);
+        float3 lightmap = ((mask & MAT_LIGHTMAP) != 0u) ? sampleMaterial(args.lightmap, smp, in.uv2).rgb : float3(1.0);
 
         // Every active light accumulates into the same diffuse/specular sums in this single forward pass
         float3 numLights = uniforms.numLights.xyz;
@@ -537,7 +555,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
 
     // Emissive is unlit and unshadowed, but still fogs with distance like everything else
     if ((mask & MAT_EMISSIVE) != 0u) {
-        float3 emissive = args.emissive.sample(smp, in.uv).rgb;
+        float3 emissive = sampleMaterial(args.emissive, smp, in.uv).rgb;
         if (linearSpace) emissive = srgbToLinear(emissive);
         finalRGB += emissive * uniforms.surface.w;
     }

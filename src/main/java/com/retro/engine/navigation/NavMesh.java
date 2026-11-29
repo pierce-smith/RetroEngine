@@ -160,6 +160,30 @@ public final class NavMesh {
     }
 
     /** Loads a {@code .navmesh}; returns null when the file is missing or not a valid navmesh. */
+    private record Cached(long modified, long length, NavMesh mesh) {}
+
+    private static final java.util.Map<String, Cached> CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * {@link #load}, shared while the file is unchanged. A loaded mesh is never modified (gate state lives in the
+     * pathfinder), so every scene load of the same level can use one copy, and a game can read it ahead of time.
+     */
+    public static NavMesh loadCached(File file) {
+        if (file == null || !file.isFile()) return null;
+        String key;
+        try {
+            key = file.getCanonicalPath();
+        } catch (java.io.IOException e) {
+            key = file.getAbsolutePath();
+        }
+        long modified = file.lastModified(), length = file.length();
+        Cached cached = CACHE.get(key);
+        if (cached != null && cached.modified() == modified && cached.length() == length) return cached.mesh();
+        NavMesh mesh = load(file);
+        if (mesh != null) CACHE.put(key, new Cached(modified, length, mesh));
+        return mesh;
+    }
+
     public static NavMesh load(File file) {
         if (file == null || !file.isFile()) return null;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {

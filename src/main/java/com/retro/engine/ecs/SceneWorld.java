@@ -102,6 +102,7 @@ public class SceneWorld {
     private volatile String pendingScenePath = null;
     // Last project database used to load a scene, reused so deferred transitions resolve project-relative assets
     private AssetDatabase lastAssetDatabase = null;
+    private int sceneLoadCount = 0;
     // Scene that was open when Play was pressed, parked (already restored to its pre-play state) while a
     // script-triggered transition runs another scene; Stop swaps it back in. Null when no transition happened.
     private List<Entity> originSceneEntities = null;
@@ -960,7 +961,9 @@ public class SceneWorld {
             System.err.println("[SceneWorld] Scene '" + sanitized + "' could not be resolved through the project VFS; loading an empty scene.");
             diskPath = sanitized;
         }
-        SceneSerializer.SceneLoadData data = SceneSerializer.loadSceneData(diskPath, assetDb);
+        // A game reads its scenes ahead on a background thread (ScenePrefetcher); otherwise parse it here
+        SceneSerializer.SceneLoadData data = ScenePrefetcher.take(diskPath);
+        if (data == null) data = SceneSerializer.loadSceneData(diskPath, assetDb);
         File file = new File(diskPath).getAbsoluteFile();
         if (data.failed()) {
             unreadableSceneFile = file;
@@ -984,7 +987,16 @@ public class SceneWorld {
         attachAndArmAnimators();
         // A freshly loaded scene starts with nothing selected (rebind may have matched a stale selection by id)
         selectEntity((Entity) null);
+        sceneLoadCount++;
     }
+
+    /** Counts scenes bound by a load or a transition, so the game loop can tell a new level just started. */
+    @com.retro.engine.api.Internal
+    public int getSceneLoadCount() { return sceneLoadCount; }
+
+    /** The asset database scenes and prefabs resolve through, or null before a project is bound. */
+    @com.retro.engine.api.Internal
+    public AssetDatabase getAssetDatabase() { return lastAssetDatabase; }
 
     // --- Script API: live entities, physics and poses ---
 

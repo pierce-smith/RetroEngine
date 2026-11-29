@@ -101,7 +101,7 @@ public class Skeleton {
 
     /**
      * Bind-pose skinning palette for every bone (boneWorld * offset, column-major). Unlike the runtime palette this
-     * covers bones past the GPU's 64-bone limit.
+     * covers bones past the GPU's AnimatorComponent.MAX_BONES limit.
      */
     public float[][] computeBindPalette() {
         float[][] world = computeBindWorlds();

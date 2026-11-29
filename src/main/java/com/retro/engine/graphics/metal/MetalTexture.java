@@ -30,6 +30,7 @@ public class MetalTexture {
     private static final long SEL_GPU_RESOURCE_ID = sel_registerName("gpuResourceID");
     private static final long MTL_SAMPLER_ADDRESS_REPEAT = 2L;
     private static final long MTL_SAMPLER_MIP_FILTER_NEAREST = 1L;
+    private static final long MTL_SAMPLER_MIP_FILTER_LINEAR = 2L;
 
     public void initDefaultTextureAndSampler(long device, long objc_msgSend) {
         if (device == 0L) return;
@@ -67,10 +68,13 @@ public class MetalTexture {
 
         // Imported models routinely carry tiled UVs outside [0, 1]; clamping them smears the texture's edge texels
         // across whole faces, so scene materials repeat exactly like the Vulkan backend's material sampler
+        // Texels stay hard squares when magnified (Nearest), but shrinking blends within and between mips. Nearest
+        // minification and snapped mips picked black or white per pixel at the mip where a checker square is one
+        // texel, so far floors crawled all the way to the horizon
         long materialDesc = invokePPP(samplerDescClass, sel_registerName("new"), objc_msgSend);
-        invokePPPP(materialDesc, sel_registerName("setMinFilter:"), 0L, objc_msgSend);                    // Nearest
-        invokePPPP(materialDesc, sel_registerName("setMagFilter:"), 0L, objc_msgSend);
-        invokePPPP(materialDesc, sel_registerName("setMipFilter:"), MTL_SAMPLER_MIP_FILTER_NEAREST, objc_msgSend);
+        invokePPPP(materialDesc, sel_registerName("setMinFilter:"), 1L, objc_msgSend);                    // Linear
+        invokePPPP(materialDesc, sel_registerName("setMagFilter:"), 0L, objc_msgSend);                    // Nearest
+        invokePPPP(materialDesc, sel_registerName("setMipFilter:"), MTL_SAMPLER_MIP_FILTER_LINEAR, objc_msgSend);
         invokePPPP(materialDesc, sel_registerName("setSAddressMode:"), MTL_SAMPLER_ADDRESS_REPEAT, objc_msgSend);
         invokePPPP(materialDesc, sel_registerName("setTAddressMode:"), MTL_SAMPLER_ADDRESS_REPEAT, objc_msgSend);
         materialSamplerStateHandle = invokePPPP(device, sel_registerName("newSamplerStateWithDescriptor:"), materialDesc, objc_msgSend);

@@ -45,6 +45,8 @@ public final class RenderCommand {
     public int pickId;
     /** Column-major 4x4 bone matrices for skinned meshes, or null. Read during encoding, never copied. */
     public float[][] bonePalette;
+    /** How many of {@link #bonePalette}'s bones the skeleton uses; only those are uploaded. 0 = the whole array. */
+    public int bonePaletteCount;
 
     void reset() {
         sortKey = 0L;
@@ -63,5 +65,6 @@ public final class RenderCommand {
         decalGrowth = 1.0f;
         pickId = IRenderBackend.PICK_ID_NONE;
         bonePalette = null;
+        bonePaletteCount = 0;
     }
 }

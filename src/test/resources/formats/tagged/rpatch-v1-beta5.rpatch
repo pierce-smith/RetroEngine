@@ -1,0 +1,95 @@
+{
+  "format": "rpatch",
+  "version": 1,
+  "target_scene": "Assets/Scenes/Main.rscene",
+  "generated_by": "RetroEngine Creation Kit mode (fixture_mod)",
+  "operations": [
+    {
+      "op": "MODIFY_SCENE",
+      "properties": {
+        "rememberWhenLeft": false
+      }
+    },
+    {
+      "op": "REMOVE_ENTITY",
+      "entity": "lid"
+    },
+    {
+      "op": "DETACH_COMPONENT",
+      "entity": "sun",
+      "component": "Light"
+    },
+    {
+      "op": "ATTACH_COMPONENT",
+      "entity": "sun",
+      "component": "BoxCollider",
+      "properties": {
+        "sizeX": 1,
+        "sizeY": 1,
+        "sizeZ": 1,
+        "offsetX": 0,
+        "offsetY": 0,
+        "offsetZ": 0,
+        "isTrigger": true,
+        "collisionLayer": 0,
+        "collidesWith": ""
+      }
+    },
+    {
+      "op": "MODIFY_ENTITY",
+      "entity": "crate",
+      "name": "Big Crate"
+    },
+    {
+      "op": "MODIFY_COMPONENT",
+      "entity": "crate",
+      "component": "Transform",
+      "properties": {
+        "posY": 2.5
+      }
+    },
+    {
+      "op": "MODIFY_COMPONENT",
+      "entity": "crate",
+      "component": "BoxCollider",
+      "properties": {
+        "sizeX": 3.25
+      }
+    },
+    {
+      "op": "ADD_ENTITY",
+      "id": "barrel",
+      "name": "Barrel",
+      "components": [
+        {
+          "type": "Transform",
+          "properties": {
+            "posX": -4,
+            "posY": 0,
+            "posZ": 0,
+            "rotX": 0,
+            "rotY": 0,
+            "rotZ": 0,
+            "scaleX": 1,
+            "scaleY": 1,
+            "scaleZ": 1
+          }
+        },
+        {
+          "type": "BoxCollider",
+          "properties": {
+            "sizeX": 1,
+            "sizeY": 1,
+            "sizeZ": 1,
+            "offsetX": 0,
+            "offsetY": 0,
+            "offsetZ": 0,
+            "isTrigger": false,
+            "collisionLayer": 0,
+            "collidesWith": "Default,Player"
+          }
+        }
+      ]
+    }
+  ]
+}

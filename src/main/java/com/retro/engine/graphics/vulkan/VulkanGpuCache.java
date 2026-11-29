@@ -28,22 +28,26 @@ import static org.lwjgl.vulkan.VK10.*;
  * staging uploads to VulkanUploadRing and dynamic geometry buffering to VulkanRingBuffer.
  * Registered meshes and textures are owned by opaque-handle tables; command recording resolves them by handle.
  *
- * <p>Bindless model: one persistent descriptor set (set 0) holds the light UBO, the shared material sampler, the
- * shadow map, the bone palette buffer and a partially bound table of every registered texture. Draws select their
- * material channels and bone palette through push constant slot indices, so the set is bound once per pass and
- * never rewritten per draw. Texture registrations (any thread) only queue table writes; the render thread applies
- * them in {@link #beginFrame} after the in-flight fence wait, so the set is never updated while the GPU reads it.
+ * <p>Bindless model: each frame slot has a persistent descriptor set (set 0) holding its light UBO, the shared material
+ * sampler, the shadow map, its bone palette buffer and a partially bound table of every registered texture. Draws
+ * select their material channels and bone palette through push constant slot indices, so the set is bound once per
+ * pass and never rewritten per draw. Texture registrations (any thread) only queue table writes; the render thread
+ * applies them to a slot's set in {@link #beginFrame} after that slot's fence wait, so a set is never updated while
+ * the GPU reads it.
  */
 public class VulkanGpuCache {
 
-    // Deferred disposal latency in frames; ticks once per frame after the in-flight fence wait
-    private static final int RING_SLOTS = 3;
+    // Each frame slot owns a bindless set, light UBO and bone palette buffer, reused once its fence signals
+    private static final int FRAMES = VulkanQueueSubmitter.FRAMES_IN_FLIGHT;
+    // Deferred disposal latency in frames; ticks once per frame after the slot's fence wait. Something retired during
+    // frame N can still be read by frame N, and that frame's fence is waited on FRAMES frames later
+    private static final int DISPOSAL_LATENCY = FRAMES;
 
-    // Bone palettes: 64 column-major mat4 per skinned entity packed into one storage buffer at binding 3.
-    // A single buffer suffices because VulkanBackend waits on the in-flight fence before rewriting it.
-    public static final int MAX_PALETTE_BONES = 64;
-    public static final long BONE_PALETTE_STRIDE = MAX_PALETTE_BONES * 64L;
-    public static final int MAX_SKINNED_ENTITIES_PER_FRAME = 64;
+    // Bone palettes: SkinningLimits.MAX_BONES column-major mat4 per skinned entity packed into a storage buffer at
+    // binding 3, one buffer per frame slot. Palette slot 0 is the identity pose for skinned meshes without a palette, so
+    // a buffer of capacity C holds C + 1 palettes. Each slot's buffer grows on demand (SkinningLimits.capacityFor).
+    public static final int MAX_PALETTE_BONES = com.retro.engine.graphics.SkinningLimits.MAX_BONES;
+    public static final long BONE_PALETTE_STRIDE = com.retro.engine.graphics.SkinningLimits.PALETTE_STRIDE;
 
     // Directional shadow map: persistent 2048x2048 depth target sampled through binding 2 with a comparison sampler
     public static final int SHADOW_MAP_SIZE = DirectionalShadowFrustum.SHADOW_MAP_SIZE;
@@ -199,28 +203,38 @@ public class VulkanGpuCache {
     private final HandleRegistry<VulkanTexture> textureHandles = new HandleRegistry<>();
     private final Queue<DeferredVulkanResource> deferredDisposalQueue = new ArrayDeque<>();
 
-    private VulkanBuffer lightUniformBuffer = null;
+    private final VulkanBuffer[] lightUniformBuffers = new VulkanBuffer[FRAMES];
     private VulkanBuffer groundQuadBuffer = null;
-    private VulkanBuffer bonePaletteBuffer = null;
-    private long bonePaletteMapped = 0L;
+    private final VulkanBuffer[] bonePaletteBuffers = new VulkanBuffer[FRAMES];
+    private final long[] bonePaletteMapped = new long[FRAMES];
+    // Animated characters each slot's palette buffer holds (excluding the identity palette in slot 0)
+    private final int[] paletteCapacity = new int[FRAMES];
+    private final com.retro.engine.graphics.PaletteSlots paletteSlots = new com.retro.engine.graphics.PaletteSlots();
     private VulkanBuffer dummyBonePaletteBuffer = null;
+    // Frame slot being recorded; selects the set, light UBO and palette buffer above
+    private int frameSlot = 0;
 
     private long shadowMapImage = 0L;
     private long shadowMapMemory = 0L;
     private long shadowMapImageView = 0L;
     private long shadowMapSampler = 0L;
 
-    // Bindless descriptor state: a dedicated one-set pool that is never reset
+    // Bindless descriptor state: one set per frame slot from a dedicated pool that is never reset. A set is written
+    // only while its own frame is current (after its fence wait), since the texture table binding is not
+    // update-after-bind and another slot's set may still be in use by the GPU.
     private long materialSampler = 0L;
     private long materialLinearSampler = 0L;
-    private com.retro.engine.graphics.TextureFiltering boundFiltering = com.retro.engine.graphics.TextureFiltering.NEAREST;
+    private final com.retro.engine.graphics.TextureFiltering[] boundFiltering = new com.retro.engine.graphics.TextureFiltering[FRAMES];
     private long screenSampler = 0L;
     private long bindlessPool = 0L;
-    private long bindlessSet = 0L;
+    private final long[] bindlessSets = new long[FRAMES];
     private int bindlessCapacity = 0;
     private final Queue<PendingTableWrite> pendingTableWrites = new ArrayDeque<>();
-    // Render-thread scratch for flushTextureTableWrites, reused so idle frames stay allocation-free
-    private final PendingTableWrite[] tableWriteBatch = new PendingTableWrite[64];
+    // Table writes drained from pendingTableWrites, kept in order until every set has them (render thread only).
+    // tableLogBase is the sequence number of tableLog[0]; tableApplied[k] is the next one set k still needs
+    private final java.util.ArrayList<PendingTableWrite> tableLog = new java.util.ArrayList<>();
+    private long tableLogBase = 0L;
+    private final long[] tableApplied = new long[FRAMES];
     // Slot allocator: recycled slots first, then never-used ones; guarded by slotLock
     private final Object slotLock = new Object();
     private int[] freeSlots = new int[64];
@@ -287,15 +301,22 @@ public class VulkanGpuCache {
     }
 
     /**
-     * Render-thread frame prologue; must run after the in-flight fence wait and before command recording. Advances the
+     * Render-thread frame prologue; must run after the slot's fence wait and before command recording. Advances the
      * disposal clock, destroys resources no in-flight work can reference, and applies queued texture table writes,
      * so neither destruction nor descriptor updates ever land between recording and submission.
      */
-    public void beginFrame(VulkanDevice device) {
+    public void beginFrame(VulkanDevice device, int slot) {
+        frameSlot = slot;
         totalFrameCount++;
+        // Flush before the disposals: a queued write can name a view they're about to destroy, and it has to reach
+        // every set while that view still exists. The second flush applies the slot releases they queue
+        flushTextureTableWrites(device);
         processDeferredDisposals(device);
         flushTextureTableWrites(device);
     }
+
+    /** Frame slot being recorded, as passed to {@link #beginFrame}. */
+    int getFrameSlot() { return frameSlot; }
 
     private void processDeferredDisposals(VulkanDevice device) {
         if (device == null || device.getLogicalDevice() == null) return;
@@ -304,7 +325,7 @@ public class VulkanGpuCache {
         synchronized (deferredDisposalQueue) {
             while (!deferredDisposalQueue.isEmpty()) {
                 DeferredVulkanResource res = deferredDisposalQueue.peek();
-                if (totalFrameCount - res.frameEnqueued < RING_SLOTS || !uploadRing.isComplete(res.uploadValue)) break;
+                if (totalFrameCount - res.frameEnqueued < DISPOSAL_LATENCY || !uploadRing.isComplete(res.uploadValue)) break;
                 deferredDisposalQueue.poll();
                 destroyDeferred(device, res);
                 // The slot still names the destroyed view; repoint it at white before it can be handed out again
@@ -478,33 +499,40 @@ public class VulkanGpuCache {
     }
 
     /**
-     * Applies queued table writes in FIFO order (so a slot's release always lands before its reuse) in batches. Runs on
-     * the render thread after the in-flight fence wait, when no pending GPU work references the set.
+     * Applies every table write queued so far to the current slot's set, in FIFO order so a slot's release always
+     * lands before its reuse. Runs on the render thread after the slot's fence wait, when no GPU work uses that set.
+     * A write takes effect (texture resident, slot released) as soon as one set has it. That's safe because every
+     * frame catches its own set up before recording, so no draw can reach a slot its set is missing.
      */
     private void flushTextureTableWrites(VulkanDevice device) {
-        if (bindlessSet == 0L || device == null || device.getLogicalDevice() == null) return;
+        long set = bindlessSets[frameSlot];
+        if (set == 0L || device == null || device.getLogicalDevice() == null) return;
         VulkanTexture white = textureRegistry.peekDefaultWhiteTexture();
         if (white == null || white.imageViewHandle == 0L) return;
 
-        PendingTableWrite[] batch = tableWriteBatch;
-        int batchSize = batch.length;
-        while (true) {
-            int count = 0;
-            synchronized (pendingTableWrites) {
-                while (count < batchSize && !pendingTableWrites.isEmpty()) batch[count++] = pendingTableWrites.poll();
+        synchronized (pendingTableWrites) {
+            PendingTableWrite w;
+            while ((w = pendingTableWrites.poll()) != null) {
+                tableLog.add(w);
+                if (w.texture() != null) w.texture().resident = true;
+                if (w.releaseSlot()) releaseTableSlot(w.slot());
             }
-            if (count == 0) return;
+        }
 
+        long end = tableLogBase + tableLog.size();
+        long from = tableApplied[frameSlot];
+        while (from < end) {
+            int count = (int) Math.min(64L, end - from);
             try (MemoryStack stack = stackPush()) {
                 VkDescriptorImageInfo.Buffer imageInfos = VkDescriptorImageInfo.calloc(count, stack);
                 VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(count, stack);
                 for (int i = 0; i < count; i++) {
-                    PendingTableWrite w = batch[i];
+                    PendingTableWrite w = tableLog.get((int) (from + i - tableLogBase));
                     long view = (w.imageView() != 0L) ? w.imageView() : white.imageViewHandle;
                     imageInfos.get(i).imageView(view).imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                     writes.get(i)
                             .sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
-                            .dstSet(bindlessSet)
+                            .dstSet(set)
                             .dstBinding(BINDING_TEXTURE_TABLE)
                             .dstArrayElement(w.slot())
                             .descriptorCount(1)
@@ -513,13 +541,17 @@ public class VulkanGpuCache {
                 }
                 vkUpdateDescriptorSets(device.getLogicalDevice(), writes, null);
             }
+            from += count;
+        }
+        tableApplied[frameSlot] = end;
 
-            for (int i = 0; i < count; i++) {
-                PendingTableWrite w = batch[i];
-                if (w.texture() != null) w.texture().resident = true;
-                if (w.releaseSlot()) releaseTableSlot(w.slot());
-                batch[i] = null;
-            }
+        // Drop what every set has applied
+        long minApplied = end;
+        for (long applied : tableApplied) minApplied = Math.min(minApplied, applied);
+        int done = (int) (minApplied - tableLogBase);
+        if (done > 0) {
+            tableLog.subList(0, done).clear();
+            tableLogBase = minApplied;
         }
     }
 
@@ -529,24 +561,32 @@ public class VulkanGpuCache {
      * image in SHADER_READ_ONLY_OPTIMAL whenever a draw samples the slot.
      */
     public int registerRenderTargetView(long imageView) {
-        if (imageView == 0L || bindlessSet == 0L) return NO_TEXTURE;
+        if (imageView == 0L || bindlessSets[0] == 0L) return NO_TEXTURE;
         int slot = allocateTableSlot();
         if (slot != NO_TEXTURE) queueTableWrite(new PendingTableWrite(slot, imageView, null, false));
         return slot;
     }
 
-    /** Re-points a {@link #registerRenderTargetView} slot at a new image view (e.g. after a target resize). */
+    /**
+     * Re-points a {@link #registerRenderTargetView} slot at a new image view (e.g. after a target resize). Render thread
+     * only, with the device idle.
+     */
     public void rebindRenderTargetView(int slot, long imageView) {
-        if (slot == NO_TEXTURE || imageView == 0L || bindlessSet == 0L) return;
-        // A write still queued for this slot names a view the caller has just destroyed
+        if (slot == NO_TEXTURE || imageView == 0L || bindlessSets[0] == 0L) return;
+        // A write still queued for this slot, or logged but not yet in every set, names the view the caller just
+        // destroyed. Point those at white; the new write follows them
         synchronized (pendingTableWrites) {
             pendingTableWrites.removeIf(w -> w.slot() == slot);
+        }
+        for (int i = 0; i < tableLog.size(); i++) {
+            PendingTableWrite w = tableLog.get(i);
+            if (w.slot() == slot && w.imageView() != 0L) tableLog.set(i, new PendingTableWrite(slot, 0L, w.texture(), w.releaseSlot()));
         }
         queueTableWrite(new PendingTableWrite(slot, imageView, null, false));
     }
 
-    /** The persistent bindless set 0 shared by every 3D pipeline; 0L if initialization failed. */
-    public long getBindlessDescriptorSet() { return bindlessSet; }
+    /** The current frame slot's bindless set 0, shared by every 3D pipeline; 0L if initialization failed. */
+    public long getBindlessDescriptorSet() { return bindlessSets[frameSlot]; }
 
     /** Puts a mesh's vertices in device-local memory through the staging ring, so the GPU isn't reading them over the bus. */
     private VulkanBuffer uploadVertices(VulkanDevice device, float[] vertices, int floatStride) {
@@ -619,12 +659,52 @@ public class VulkanGpuCache {
         }
     }
 
+    /** The current frame slot's palette buffer (created in {@link #initialize}); null if it couldn't be allocated. */
     public VulkanBuffer getOrCreateBonePaletteBuffer(VulkanDevice device) {
-        if (bonePaletteBuffer != null) return bonePaletteBuffer;
+        return bonePaletteBuffers[frameSlot];
+    }
+
+    private VulkanBuffer createBonePaletteBuffer(VulkanDevice device, int slot) {
+        if (bonePaletteBuffers[slot] != null) return bonePaletteBuffers[slot];
+        int capacity = com.retro.engine.graphics.SkinningLimits.INITIAL_CHARACTERS;
         long[] mapped = new long[1];
-        bonePaletteBuffer = createIdentityPaletteBuffer(device, MAX_SKINNED_ENTITIES_PER_FRAME, mapped);
-        bonePaletteMapped = mapped[0];
-        return bonePaletteBuffer;
+        bonePaletteBuffers[slot] = createIdentityPaletteBuffer(device, capacity + 1, mapped);
+        bonePaletteMapped[slot] = mapped[0];
+        if (bonePaletteBuffers[slot] != null) paletteCapacity[slot] = capacity;
+        return bonePaletteBuffers[slot];
+    }
+
+    /**
+     * Grows the current slot's palette buffer to hold {@code characters}, rounded up and capped by SkinningLimits. Runs
+     * in prepareScene after this slot's fence wait. Nothing pending reads this slot's buffer or set, and the other
+     * slots have their own, so the old buffer goes at once and binding 3 is rewritten in place. If the allocation
+     * fails the old buffer stays and the extra characters draw in their bind pose.
+     */
+    private void ensurePaletteCapacity(VulkanDevice device, int characters) {
+        int slot = frameSlot;
+        VulkanBuffer old = bonePaletteBuffers[slot];
+        if (old == null || characters <= paletteCapacity[slot]) return;
+        int capacity = com.retro.engine.graphics.SkinningLimits.capacityFor(characters);
+        if (capacity <= paletteCapacity[slot]) return;
+
+        long[] mapped = new long[1];
+        VulkanBuffer grown = createIdentityPaletteBuffer(device, capacity + 1, mapped);
+        if (grown == null) return;
+
+        try (MemoryStack stack = stackPush()) {
+            VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack).buffer(grown.bufferHandle).offset(0).range(VK_WHOLE_SIZE);
+            VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
+            write.get(0).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSets[slot]).dstBinding(BINDING_BONE_PALETTES)
+                    .descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(info);
+            vkUpdateDescriptorSets(device.getLogicalDevice(), write, null);
+        }
+        vkDestroyBuffer(device.getLogicalDevice(), old.bufferHandle, null);
+        device.getAllocator().free(old.memoryHandle);
+        bonePaletteBuffers[slot] = grown;
+        bonePaletteMapped[slot] = mapped[0];
+        paletteCapacity[slot] = capacity;
+        System.out.println("[VulkanGpuCache] Scene has " + characters + " animated characters; frame " + slot
+                + " palette buffer grown to " + capacity + ".");
     }
 
     /**
@@ -658,16 +738,24 @@ public class VulkanGpuCache {
         }
 
         VulkanTexture white = getDefaultWhiteTexture(device);
-        VulkanBuffer lightUbo = getOrCreateLightUniformBuffer(device);
-        VulkanBuffer palette = getOrCreateBonePaletteBuffer(device);
-        if (palette == null) palette = getOrCreateDummyBonePaletteBuffer(device);
-        if (white == null || white.imageViewHandle == 0L || lightUbo == null || palette == null) {
+        VulkanBuffer[] lightUbos = new VulkanBuffer[FRAMES];
+        VulkanBuffer[] palettes = new VulkanBuffer[FRAMES];
+        for (int i = 0; i < FRAMES; i++) {
+            lightUbos[i] = createLightUniformBuffer(device, i);
+            palettes[i] = createBonePaletteBuffer(device, i);
+            if (palettes[i] == null) palettes[i] = getOrCreateDummyBonePaletteBuffer(device);
+            if (lightUbos[i] == null || palettes[i] == null) {
+                System.err.println("[VulkanGpuCache] ERROR: Failed to create resources required by the bindless descriptor set.");
+                return false;
+            }
+        }
+        if (white == null || white.imageViewHandle == 0L) {
             System.err.println("[VulkanGpuCache] ERROR: Failed to create resources required by the bindless descriptor set.");
             return false;
         }
 
         this.bindlessCapacity = textureTableCapacity;
-        if (!createBindlessSet(device, setLayout, white, lightUbo, palette)) {
+        if (!createBindlessSets(device, setLayout, white, lightUbos, palettes)) {
             System.err.println("[VulkanGpuCache] ERROR: Failed to allocate the bindless descriptor set (" + textureTableCapacity + " texture slots).");
             return false;
         }
@@ -678,12 +766,14 @@ public class VulkanGpuCache {
     }
 
     /**
-     * Rewrites the set's material sampler when the project's filtering changes. Called while no frame is in flight
-     * (after the fence wait, before recording), which is what makes writing a non update-after-bind binding legal.
+     * Rewrites the current slot's material sampler when the project's filtering changes. Called after the slot's fence
+     * wait and before recording, when nothing pending uses that set; that's what makes writing a binding that isn't
+     * update-after-bind legal.
      */
     private void applyTextureFiltering(VkDevice vkDevice, com.retro.engine.graphics.TextureFiltering filtering) {
-        if (filtering == boundFiltering || bindlessSet == 0L) return;
-        boundFiltering = filtering;
+        long bindlessSet = bindlessSets[frameSlot];
+        if (filtering == boundFiltering[frameSlot] || bindlessSet == 0L) return;
+        boundFiltering[frameSlot] = filtering;
         try (MemoryStack stack = stackPush()) {
             long sampler = filtering == com.retro.engine.graphics.TextureFiltering.BILINEAR ? materialLinearSampler : materialSampler;
             VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack).sampler(sampler);
@@ -694,20 +784,23 @@ public class VulkanGpuCache {
         }
     }
 
-    /** Scene textures stay blocky up close and snap between mips by default; screen-space reads keep linear filtering. */
+    /**
+     * Scene textures stay blocky up close by default (Nearest magnification), but shrinking always blends within and
+     * between mips. Nearest minification and snapped mips made far floors crawl, as on Metal (MetalTexture).
+     */
     private boolean createSetSamplers(VulkanDevice device) {
-        materialSampler = createRepeatSampler(device, VK_FILTER_NEAREST, VK_SAMPLER_MIPMAP_MODE_NEAREST);
-        materialLinearSampler = createRepeatSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST);
-        screenSampler = createRepeatSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR);
+        materialSampler = createRepeatSampler(device, VK_FILTER_NEAREST, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR);
+        materialLinearSampler = createRepeatSampler(device, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR);
+        screenSampler = createRepeatSampler(device, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR);
         return materialSampler != 0L && materialLinearSampler != 0L && screenSampler != 0L;
     }
 
-    private long createRepeatSampler(VulkanDevice device, int filter, int mipmapMode) {
+    private long createRepeatSampler(VulkanDevice device, int magFilter, int minFilter, int mipmapMode) {
         try (MemoryStack stack = stackPush()) {
             VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
-                    .magFilter(filter)
-                    .minFilter(filter)
+                    .magFilter(magFilter)
+                    .minFilter(minFilter)
                     .mipmapMode(mipmapMode)
                     .addressModeU(VK_SAMPLER_ADDRESS_MODE_REPEAT)
                     .addressModeV(VK_SAMPLER_ADDRESS_MODE_REPEAT)
@@ -726,53 +819,62 @@ public class VulkanGpuCache {
         }
     }
 
-    /** Allocates set 0 from a dedicated pool and writes its static bindings plus the white texture in slot 0. */
-    private boolean createBindlessSet(VulkanDevice device, long setLayout, VulkanTexture white, VulkanBuffer lightUbo, VulkanBuffer palette) {
+    /**
+     * Allocates one set 0 per frame slot from a dedicated pool and writes each one's static bindings (its own light UBO
+     * and palette buffer) plus the white texture in table slot 0.
+     */
+    private boolean createBindlessSets(VulkanDevice device, long setLayout, VulkanTexture white, VulkanBuffer[] lightUbos, VulkanBuffer[] palettes) {
         VkDevice vkDevice = device.getLogicalDevice();
         try (MemoryStack stack = stackPush()) {
             VkDescriptorPoolSize.Buffer poolSizes = VkDescriptorPoolSize.calloc(5, stack);
-            poolSizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(1);
-            poolSizes.get(1).type(VK_DESCRIPTOR_TYPE_SAMPLER).descriptorCount(2);
-            poolSizes.get(2).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1);
-            poolSizes.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1);
-            poolSizes.get(4).type(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).descriptorCount(bindlessCapacity);
+            poolSizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(FRAMES);
+            poolSizes.get(1).type(VK_DESCRIPTOR_TYPE_SAMPLER).descriptorCount(2 * FRAMES);
+            poolSizes.get(2).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(FRAMES);
+            poolSizes.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(FRAMES);
+            poolSizes.get(4).type(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).descriptorCount(bindlessCapacity * FRAMES);
 
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
-                    .maxSets(1)
+                    .maxSets(FRAMES)
                     .pPoolSizes(poolSizes);
 
             LongBuffer pPool = stack.mallocLong(1);
             if (vkCreateDescriptorPool(vkDevice, poolInfo, null, pPool) != VK_SUCCESS) return false;
             bindlessPool = pPool.get(0);
 
+            LongBuffer layouts = stack.mallocLong(FRAMES);
+            for (int i = 0; i < FRAMES; i++) layouts.put(i, setLayout);
             VkDescriptorSetAllocateInfo allocInfo = VkDescriptorSetAllocateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
                     .descriptorPool(bindlessPool)
-                    .pSetLayouts(stack.longs(setLayout));
+                    .pSetLayouts(layouts);
 
-            LongBuffer pSet = stack.mallocLong(1);
-            if (vkAllocateDescriptorSets(vkDevice, allocInfo, pSet) != VK_SUCCESS) return false;
-            bindlessSet = pSet.get(0);
+            LongBuffer pSets = stack.mallocLong(FRAMES);
+            if (vkAllocateDescriptorSets(vkDevice, allocInfo, pSets) != VK_SUCCESS) return false;
 
-            VkDescriptorBufferInfo.Buffer lightInfo = VkDescriptorBufferInfo.calloc(1, stack).buffer(lightUbo.bufferHandle).offset(0).range(LIGHT_UBO_SIZE);
             VkDescriptorImageInfo.Buffer samplerInfo = VkDescriptorImageInfo.calloc(1, stack).sampler(materialSampler);
             VkDescriptorImageInfo.Buffer screenSamplerInfo = VkDescriptorImageInfo.calloc(1, stack).sampler(screenSampler);
             VkDescriptorImageInfo.Buffer shadowInfo = VkDescriptorImageInfo.calloc(1, stack)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL).imageView(shadowMapImageView).sampler(shadowMapSampler);
-            VkDescriptorBufferInfo.Buffer paletteInfo = VkDescriptorBufferInfo.calloc(1, stack).buffer(palette.bufferHandle).offset(0).range(VK_WHOLE_SIZE);
             VkDescriptorImageInfo.Buffer whiteInfo = VkDescriptorImageInfo.calloc(1, stack)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL).imageView(white.imageViewHandle);
 
-            VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(6, stack);
-            writes.get(0).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSet).dstBinding(BINDING_LIGHT_UBO).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).pBufferInfo(lightInfo);
-            writes.get(1).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSet).dstBinding(BINDING_MATERIAL_SAMPLER).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo(samplerInfo);
-            writes.get(2).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSet).dstBinding(BINDING_SHADOW_MAP).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).pImageInfo(shadowInfo);
-            writes.get(3).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSet).dstBinding(BINDING_BONE_PALETTES).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(paletteInfo);
-            writes.get(4).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSet).dstBinding(BINDING_TEXTURE_TABLE).dstArrayElement(WHITE_TEXTURE_SLOT).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).pImageInfo(whiteInfo);
-            writes.get(5).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(bindlessSet).dstBinding(BINDING_SCREEN_SAMPLER).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo(screenSamplerInfo);
+            for (int f = 0; f < FRAMES; f++) {
+                long set = pSets.get(f);
+                bindlessSets[f] = set;
+                boundFiltering[f] = com.retro.engine.graphics.TextureFiltering.NEAREST;
+                VkDescriptorBufferInfo.Buffer lightInfo = VkDescriptorBufferInfo.calloc(1, stack).buffer(lightUbos[f].bufferHandle).offset(0).range(LIGHT_UBO_SIZE);
+                VkDescriptorBufferInfo.Buffer paletteInfo = VkDescriptorBufferInfo.calloc(1, stack).buffer(palettes[f].bufferHandle).offset(0).range(VK_WHOLE_SIZE);
 
-            vkUpdateDescriptorSets(vkDevice, writes, null);
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(6, stack);
+                writes.get(0).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(BINDING_LIGHT_UBO).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).pBufferInfo(lightInfo);
+                writes.get(1).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(BINDING_MATERIAL_SAMPLER).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo(samplerInfo);
+                writes.get(2).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(BINDING_SHADOW_MAP).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).pImageInfo(shadowInfo);
+                writes.get(3).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(BINDING_BONE_PALETTES).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(paletteInfo);
+                writes.get(4).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(BINDING_TEXTURE_TABLE).dstArrayElement(WHITE_TEXTURE_SLOT).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).pImageInfo(whiteInfo);
+                writes.get(5).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(BINDING_SCREEN_SAMPLER).descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo(screenSamplerInfo);
+                vkUpdateDescriptorSets(vkDevice, writes, null);
+            }
             return true;
         }
     }
@@ -881,16 +983,20 @@ public class VulkanGpuCache {
             for (int i = 0; i < 16; i++) fb.put((i % 5 == 0) ? 1.0f : 0.0f);
         }
 
-        // Persistently mapped palettes are rewritten every frame after the in-flight fence wait
+        // Persistently mapped palettes are rewritten every frame after the slot's fence wait
         if (mappedOut != null) mappedOut[0] = mapped;
         return new VulkanBuffer(handles[0], handles[1], 0);
     }
 
-    /** Copies up to 64 column-major 4x4 matrices into the given skinned-entity slot of the mapped palette buffer. */
-    public void writeBonePalette(int skinnedIndex, float[][] palette) {
-        if (bonePaletteMapped == 0L || palette == null) return;
-        FloatBuffer fb = MemoryUtil.memFloatBuffer(bonePaletteMapped + skinnedIndex * BONE_PALETTE_STRIDE, MAX_PALETTE_BONES * 16);
-        int count = Math.min(palette.length, MAX_PALETTE_BONES);
+    /**
+     * Copies a palette's first {@code bones} column-major 4x4 matrices (see SkinningLimits.bonesToUpload) into a palette
+     * slot (1 to the slot's capacity) of the current frame's palette buffer.
+     */
+    public void writeBonePalette(int skinnedIndex, float[][] palette, int bones) {
+        long mapped = bonePaletteMapped[frameSlot];
+        if (mapped == 0L || palette == null || skinnedIndex <= 0 || skinnedIndex > paletteCapacity[frameSlot]) return;
+        FloatBuffer fb = MemoryUtil.memFloatBuffer(mapped + skinnedIndex * BONE_PALETTE_STRIDE, MAX_PALETTE_BONES * 16);
+        int count = com.retro.engine.graphics.SkinningLimits.bonesToUpload(palette, bones);
         for (int b = 0; b < count; b++) {
             fb.put(palette[b], 0, 16);
         }
@@ -908,8 +1014,14 @@ public class VulkanGpuCache {
         if (n == 0) return;
 
         RenderCommand[] commands = queue.commands();
+        // Grow before writing anything. This overcounts (a decal and its character count twice), which is fine
+        int palettes = 0;
+        for (int i = 0; i < n; i++) if (commands[queue.sortedIndex(i)].bonePalette != null) palettes++;
+        if (palettes > paletteCapacity[frameSlot]) ensurePaletteCapacity(device, palettes);
         VulkanBuffer bonePaletteBuf = getOrCreateBonePaletteBuffer(device);
+        int capacity = paletteCapacity[frameSlot];
         int skinnedIndex = 0;
+        paletteSlots.clear();
         for (int i = 0; i < n; i++) {
             int index = queue.sortedIndex(i);
             RenderCommand cmd = commands[index];
@@ -937,38 +1049,41 @@ public class VulkanGpuCache {
             draws.paletteSlot[d] = 0;
             if (draws.skinnedLayout[d] && bonePaletteBuf != null && cmd.bonePalette != null) {
                 // Decals on a character share its palette, so a bloodied rig still costs one slot
-                int shared = 0;
-                for (int s = 1; s <= skinnedIndex && shared == 0; s++) {
-                    if (slotPalettes[s] == cmd.bonePalette) shared = s;
-                }
-                if (shared != 0) {
+                int shared = paletteSlots.get(cmd.bonePalette);
+                if (shared > 0) {
                     draws.paletteSlot[d] = shared;
-                } else if (skinnedIndex < MAX_SKINNED_ENTITIES_PER_FRAME - 1) {
+                } else if (skinnedIndex < capacity) {
                     int paletteSlot = ++skinnedIndex;
-                    writeBonePalette(paletteSlot, cmd.bonePalette);
-                    slotPalettes[paletteSlot] = cmd.bonePalette;
+                    writeBonePalette(paletteSlot, cmd.bonePalette, cmd.bonePaletteCount);
+                    paletteSlots.put(cmd.bonePalette, paletteSlot);
                     draws.paletteSlot[d] = paletteSlot;
+                } else {
+                    com.retro.engine.graphics.SkinningLimits.warnOverCapacity();
                 }
             }
         }
-        java.util.Arrays.fill(slotPalettes, 0, skinnedIndex + 1, null);
+        paletteSlots.clear();
     }
 
-    private final float[][][] slotPalettes = new float[MAX_SKINNED_ENTITIES_PER_FRAME][][];
+    private final FloatBuffer[] lightUniformViews = new FloatBuffer[FRAMES]; // each light UBO's mapped memory
 
-    private FloatBuffer lightUniformView; // the light UBO's mapped memory
-
+    /** The current frame slot's light UBO (created in {@link #initialize}). */
     public VulkanBuffer getOrCreateLightUniformBuffer(VulkanDevice device) {
-        if (lightUniformBuffer != null) return lightUniformBuffer;
+        return lightUniformBuffers[frameSlot];
+    }
+
+    private VulkanBuffer createLightUniformBuffer(VulkanDevice device, int slot) {
+        if (lightUniformBuffers[slot] != null) return lightUniformBuffers[slot];
         if (device == null || device.getLogicalDevice() == null) return null;
 
         long[] handles = allocateHostVisibleBuffer(device, LIGHT_UBO_SIZE, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         if (handles == null) return null;
-        lightUniformView = MemoryUtil.memFloatBuffer(device.getAllocator().mappedAddress(handles[1]), LIGHT_UBO_FLOATS);
-        lightUniformView.put(0, new float[]{-0.5f, -1.0f, -0.5f, 0.0f, 1.0f, 0.95f, 0.85f, 1.2f});
+        FloatBuffer view = MemoryUtil.memFloatBuffer(device.getAllocator().mappedAddress(handles[1]), LIGHT_UBO_FLOATS);
+        view.put(0, new float[]{-0.5f, -1.0f, -0.5f, 0.0f, 1.0f, 0.95f, 0.85f, 1.2f});
+        lightUniformViews[slot] = view;
 
-        lightUniformBuffer = new VulkanBuffer(handles[0], handles[1], 0);
-        return lightUniformBuffer;
+        lightUniformBuffers[slot] = new VulkanBuffer(handles[0], handles[1], 0);
+        return lightUniformBuffers[slot];
     }
 
     public void updateLightUniformBuffer(VulkanDevice device, SceneLights lights,
@@ -982,8 +1097,8 @@ public class VulkanGpuCache {
         RenderEnvironment env = lights.environment();
         applyTextureFiltering(vkDevice, env.textureFiltering);
 
-        // Persistently mapped and coherent: written after the in-flight fence wait, read by the next submit
-        FloatBuffer floatBuf = lightUniformView;
+        // Persistently mapped and coherent: this slot's buffer, written after its fence wait, read by the next submit
+        FloatBuffer floatBuf = lightUniformViews[frameSlot];
         if (floatBuf != null) {
             // Only the first pointCount / spotCount array entries are written; the shader loops stop at those counts
             boolean hasDir = lights.hasDirectional();
@@ -1071,7 +1186,7 @@ public class VulkanGpuCache {
         if (bindlessPool != 0L) {
             vkDestroyDescriptorPool(vkDevice, bindlessPool, null);
             bindlessPool = 0L;
-            bindlessSet = 0L;
+            java.util.Arrays.fill(bindlessSets, 0L);
         }
         if (materialSampler != 0L) {
             vkDestroySampler(vkDevice, materialSampler, null);
@@ -1116,19 +1231,23 @@ public class VulkanGpuCache {
         synchronized (pendingTableWrites) {
             pendingTableWrites.clear();
         }
+        tableLog.clear();
 
-        if (lightUniformBuffer != null) {
-            if (lightUniformBuffer.bufferHandle != 0L) vkDestroyBuffer(vkDevice, lightUniformBuffer.bufferHandle, null);
-            memory.free(lightUniformBuffer.memoryHandle);
-            lightUniformBuffer = null;
-            lightUniformView = null;
-        }
-
-        if (bonePaletteBuffer != null) {
-            if (bonePaletteBuffer.bufferHandle != 0L) vkDestroyBuffer(vkDevice, bonePaletteBuffer.bufferHandle, null);
-            memory.free(bonePaletteBuffer.memoryHandle);
-            bonePaletteBuffer = null;
-            bonePaletteMapped = 0L;
+        for (int i = 0; i < FRAMES; i++) {
+            VulkanBuffer light = lightUniformBuffers[i];
+            if (light != null) {
+                if (light.bufferHandle != 0L) vkDestroyBuffer(vkDevice, light.bufferHandle, null);
+                memory.free(light.memoryHandle);
+                lightUniformBuffers[i] = null;
+                lightUniformViews[i] = null;
+            }
+            VulkanBuffer palette = bonePaletteBuffers[i];
+            if (palette != null) {
+                if (palette.bufferHandle != 0L) vkDestroyBuffer(vkDevice, palette.bufferHandle, null);
+                memory.free(palette.memoryHandle);
+                bonePaletteBuffers[i] = null;
+                bonePaletteMapped[i] = 0L;
+            }
         }
 
         if (dummyBonePaletteBuffer != null) {

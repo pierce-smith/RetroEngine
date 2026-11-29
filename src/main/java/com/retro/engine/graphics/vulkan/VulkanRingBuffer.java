@@ -11,12 +11,16 @@ import static org.lwjgl.system.MemoryStack.stackPush;
 import static org.lwjgl.vulkan.VK10.*;
 
 /**
- * SRP Domain Manager: Manages a 3-slot CPU-to-GPU host-visible dynamic vertex buffer ring buffer.
+ * SRP Domain Manager: Manages a CPU-to-GPU host-visible dynamic vertex buffer ring (UI, grid, particles, pick overlay).
  * Automatically expands capacity when vertex counts exceed the current buffer size.
+ *
+ * <p>One more slot than {@link VulkanQueueSubmitter#FRAMES_IN_FLIGHT}: SceneRenderPipeline writes these before
+ * {@code beginFrame} waits on a fence, so with only three slots a write could land on the buffer the oldest frame in
+ * flight is still drawing. With four, the slot being written was last read four frames back, and that frame is done.
  */
 public class VulkanRingBuffer {
 
-    private static final int RING_SLOTS = 3;
+    private static final int RING_SLOTS = VulkanQueueSubmitter.FRAMES_IN_FLIGHT + 1;
 
     private final long[] bufferRing = new long[RING_SLOTS];
     private final long[] memoryRing = new long[RING_SLOTS];

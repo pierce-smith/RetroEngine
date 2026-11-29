@@ -54,7 +54,11 @@ public class NavMeshAgent extends Component {
 
     public NavMeshAgent() {}
 
-    /** Requests a path; it is computed on the next navigation tick (until then {@link #pathPending} is true). */
+    /**
+     * Requests a path; it is computed on the next navigation tick (until then {@link #pathPending} is true). When many
+     * agents ask on the same frame, the engine plans a few per frame and the rest keep following their current path
+     * until their turn, which is usually a few frames.
+     */
     public void setDestination(float x, float y, float z) {
         destX = x; destY = y; destZ = z;
         pathPending = true;

@@ -1,0 +1,13 @@
+V|scene=Assets/Scenes/Level2.rscene
+V|name=Chapter 2 – Docks
+V|savedAt=1763600000123
+V|playTime=4321.625
+V|values={coins=1250, difficulty=hard, tutorialDone=true, volume=0.75}
+L|Assets/Scenes/Level1.rscene|destroyed=[]
+L|Assets/Scenes/Level2.rscene|destroyed=[crate_07, guard_2]
+L|Assets/Scenes/Level2.rscene|spawn|[barrel_a, barrel_a_lid]=Assets/Prefabs/Barrel.rprefab,Barrel (1),null
+L|Assets/Scenes/Level2.rscene|E|door_1|entity=Door (open),house
+L|Assets/Scenes/Level2.rscene|E|door_1|C|0|Transform=CHANGED,rotY:Float(90.5),layer:Integer(3),visible:Boolean(false),tag:String(opened),cleared:null,extras:map{k=v},blob:bytes[1, 2, 3, -1]
+L|Assets/Scenes/Level2.rscene|E|door_1|C|1|AudioSource=ADDED,volume:Float(0.5)
+L|Assets/Scenes/Level2.rscene|E|door_1|C|2|BoxCollider=REMOVED
+L|Assets/Scenes/Level2.rscene|E|door_1|S|0=DoorScript,{open=true, speed=2.5},{openedBy=player}

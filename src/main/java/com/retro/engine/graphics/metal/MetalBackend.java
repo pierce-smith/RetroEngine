@@ -325,7 +325,10 @@ public class MetalBackend implements IRenderBackend {
         resourceCache.updatePickOverlay(metalDevice, vertices, vertexCount);
     }
 
-    @Override public void clearSceneQueue() { drawBuffers.count = 0; }
+    @Override public void clearSceneQueue() { drawBuffers.count = 0; queuedPalettes = 0; }
+
+    // Skinned draws in the submitted queue. Overcounts this frame's palettes (decals share one), which is fine for sizing
+    private int queuedPalettes = 0;
 
     // Particle batches resolved at submission (id<MTLTexture> for residency, gpuResourceID for DrawArgs; 0L = soft particle)
     private final int[] particleFirst = new int[com.retro.engine.graphics.ParticleDrawList.MAX_BATCHES];
@@ -368,6 +371,7 @@ public class MetalBackend implements IRenderBackend {
         MetalDrawBuffers draws = drawBuffers;
         int n = queue.size();
         draws.reset(n);
+        queuedPalettes = 0;
         long send = metalDevice.getObjcMsgSend();
         for (int i = 0; i < n; i++) {
             int index = queue.sortedIndex(i);
@@ -392,6 +396,7 @@ public class MetalBackend implements IRenderBackend {
                 draws.indexType[d] = MetalGpuCache.MTL_INDEX_TYPE_UINT32;
             }
             draws.skinnedSlot[d] = -1;
+            if (cmd.bonePalette != null && draws.floatStride[d] >= 30) queuedPalettes++;
 
             int mask = 0;
             mask |= resolveChannel(draws, d, 0, MetalUniformStream.MATERIAL_ALBEDO, cmd.albedoTexture);
@@ -506,8 +511,11 @@ public class MetalBackend implements IRenderBackend {
         }
         framePermitHeld = true;
 
-        // A scene that outgrew the per-draw buffers replaces them; every frame that could read the old ones must retire first
-        if (uniformStreamer.needsGrowth(drawBuffers.count)) {
+        // A scene that outgrew the per-draw or bone palette buffers replaces them; every frame that could read the old
+        // ones must retire first
+        boolean growDraws = uniformStreamer.needsGrowth(drawBuffers.count);
+        boolean growPalettes = uniformStreamer.palettesNeedGrowth(queuedPalettes);
+        if (growDraws || growPalettes) {
             try {
                 acquireFramePermits(MAX_FRAMES_IN_FLIGHT - 1, "its frames before growing the draw buffers");
             } catch (GpuDeviceLostException lost) {
@@ -516,7 +524,8 @@ public class MetalBackend implements IRenderBackend {
                 throw lost;
             }
             try {
-                uniformStreamer.growTo(metalDevice, drawBuffers.count);
+                if (growDraws) uniformStreamer.growTo(metalDevice, drawBuffers.count);
+                if (growPalettes) uniformStreamer.growPalettesTo(metalDevice, queuedPalettes);
             } finally {
                 inFlightFrames.release(MAX_FRAMES_IN_FLIGHT - 1);
             }

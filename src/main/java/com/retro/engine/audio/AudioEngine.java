@@ -91,6 +91,18 @@ public final class AudioEngine {
         return initialized;
     }
 
+    /**
+     * Opens the device on a background thread. Opening it takes 0.8 to 1 s on macOS, and done lazily it froze the frame
+     * that played the game's first sound, which is often the first level load. The context is process-wide in LWJGL,
+     * so the game thread uses it as soon as it's ready. A sound requested earlier waits on {@link #ensureInitialized()}.
+     */
+    public static void initializeInBackground() {
+        if (initialized || initFailed) return;
+        Thread t = new Thread(AudioEngine::ensureInitialized, "AudioInit");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static boolean isAvailable() {
         return initialized;
     }
@@ -153,12 +165,26 @@ public final class AudioEngine {
         return inProject.isFile() ? inProject.getAbsolutePath() : path;
     }
 
+    /** Decoded 16-bit PCM in native memory; free {@link #data} with {@code MemoryUtil.memFree}. */
+    private record Pcm(ShortBuffer data, int channels, int sampleRate) {}
+
     private static int decodeToBuffer(String path, boolean forceMono) {
         if (!new File(path).isFile()) {
             // Once per clip: a script usually asks again every shot
             if (missingClips.add(path)) ScriptEngine.reportFailure("[AudioEngine] Audio file not found: " + path);
             return 0;
         }
+        Pcm pcm = decodePcm(path);
+        if (pcm == null) return 0;
+        try {
+            return forceMono && pcm.channels() == 2 ? uploadMono(pcm, path) : upload(pcm, path);
+        } finally {
+            MemoryUtil.memFree(pcm.data());
+        }
+    }
+
+    /** Decodes a whole clip. Needs no lock and no OpenAL, so it can run off the game thread. Null (logged) on failure. */
+    private static Pcm decodePcm(String path) {
         String lower = path.toLowerCase();
         ShortBuffer pcm = null;
         try {
@@ -171,7 +197,7 @@ public final class AudioEngine {
                     pcm = STBVorbis.stb_vorbis_decode_filename(path, ch, sr);
                     if (pcm == null) {
                         System.err.println("[AudioEngine] STBVorbis failed to decode: " + path);
-                        return 0;
+                        return null;
                     }
                     channels = ch.get(0);
                     sampleRate = sr.get(0);
@@ -190,36 +216,100 @@ public final class AudioEngine {
                 }
             } else {
                 System.err.println("[AudioEngine] Unsupported audio format: " + path);
-                return 0;
+                return null;
             }
-
             if (channels < 1 || channels > 2) {
                 System.err.println("[AudioEngine] Unsupported channel count " + channels + ": " + path);
-                return 0;
-            }
-            if (forceMono && channels == 2) {
-                ShortBuffer mono = MemoryUtil.memAllocShort(pcm.remaining() / 2);
-                while (pcm.remaining() >= 2) mono.put((short) ((pcm.get() + pcm.get()) / 2));
-                mono.flip();
                 MemoryUtil.memFree(pcm);
-                pcm = mono;
-                channels = 1;
+                return null;
             }
-
-            int buffer = alGenBuffers();
-            alBufferData(buffer, channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16, pcm, sampleRate);
-            if (alGetError() != AL_NO_ERROR) {
-                alDeleteBuffers(buffer);
-                System.err.println("[AudioEngine] alBufferData failed: " + path);
-                return 0;
-            }
-            return buffer;
+            return new Pcm(pcm, channels, sampleRate);
         } catch (Exception e) {
-            System.err.println("[AudioEngine] Failed to decode " + path + ": " + e.getMessage());
-            return 0;
-        } finally {
             if (pcm != null) MemoryUtil.memFree(pcm);
+            System.err.println("[AudioEngine] Failed to decode " + path + ": " + e.getMessage());
+            return null;
         }
+    }
+
+    /** A mono copy of a stereo clip, uploaded; the source PCM is left for the caller to free. */
+    private static int uploadMono(Pcm stereo, String path) {
+        ShortBuffer src = stereo.data().duplicate();
+        ShortBuffer mono = MemoryUtil.memAllocShort(src.remaining() / 2);
+        try {
+            while (src.remaining() >= 2) mono.put((short) ((src.get() + src.get()) / 2));
+            mono.flip();
+            return upload(new Pcm(mono, 1, stereo.sampleRate()), path);
+        } finally {
+            MemoryUtil.memFree(mono);
+        }
+    }
+
+    private static int upload(Pcm pcm, String path) {
+        int buffer = alGenBuffers();
+        alBufferData(buffer, pcm.channels() == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16, pcm.data(), pcm.sampleRate());
+        if (alGetError() != AL_NO_ERROR) {
+            alDeleteBuffers(buffer);
+            System.err.println("[AudioEngine] alBufferData failed: " + path);
+            return 0;
+        }
+        return buffer;
+    }
+
+    /** Clips larger than this aren't warmed, so long music doesn't sit decoded in memory before it's needed. */
+    private static final long PREWARM_MAX_FILE_BYTES = 4L * 1024 * 1024;
+    private static final int PREWARM_MAX_CLIPS = 128;
+
+    /**
+     * Decodes the game's audio clips on a background thread while it starts. Decoding ran on the game thread the first
+     * time each clip played: a level's music took about 20 ms at level start, and each new sound effect 3 to 5 ms in
+     * the middle of play. Only the upload to OpenAL takes the engine lock, so the game thread never waits on a decode.
+     */
+    public static void prewarmClips(File assetsRoot) {
+        if (assetsRoot == null || !assetsRoot.isDirectory()) return;
+        java.util.List<File> clips;
+        try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(assetsRoot.toPath())) {
+            clips = walk.filter(java.nio.file.Files::isRegularFile).map(java.nio.file.Path::toFile).filter(f -> {
+                String n = f.getName().toLowerCase();
+                return (n.endsWith(".ogg") || n.endsWith(".wav") || n.endsWith(".aiff") || n.endsWith(".au"))
+                        && f.length() <= PREWARM_MAX_FILE_BYTES;
+            }).sorted().limit(PREWARM_MAX_CLIPS).toList();
+        } catch (java.io.IOException e) {
+            return;
+        }
+        if (clips.isEmpty()) return;
+        Thread t = new Thread(() -> {
+            long t0 = System.nanoTime();
+            int warmed = 0;
+            for (File clip : clips) {
+                String file = clip.getAbsolutePath();
+                synchronized (AudioEngine.class) {
+                    if (bufferCache.containsKey(file + "#mono") && bufferCache.containsKey(file + "#native")) continue;
+                }
+                Pcm pcm = decodePcm(file);
+                if (pcm == null) continue;
+                try {
+                    synchronized (AudioEngine.class) {
+                        if (!ensureInitialized()) return;
+                        if (!bufferCache.containsKey(file + "#native")) {
+                            int b = upload(pcm, file);
+                            if (b != 0) bufferCache.put(file + "#native", b);
+                        }
+                        if (!bufferCache.containsKey(file + "#mono")) {
+                            int b = pcm.channels() == 2 ? uploadMono(pcm, file) : upload(pcm, file);
+                            if (b != 0) bufferCache.put(file + "#mono", b);
+                        }
+                    }
+                    warmed++;
+                } finally {
+                    MemoryUtil.memFree(pcm.data());
+                }
+            }
+            System.out.println("[AudioEngine] Decoded " + warmed + " clip(s) in the background in "
+                    + Math.round((System.nanoTime() - t0) / 1e6) + " ms.");
+        }, "AudioPrewarm");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     // -------------------------------------------------------------------------

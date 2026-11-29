@@ -84,7 +84,44 @@ vibration calls do nothing.
   output.
 
 The jlinked runtime contains only what the engine needs:
-`java.base, java.desktop, java.logging, jdk.unsupported, jdk.zipfs`.
+`java.base, java.desktop, java.logging, jdk.unsupported, jdk.zipfs, jdk.compiler` (javac, for scripts and mods).
+
+**Mac signing (MAC SIGNING row).** By default a macOS export gets an ad-hoc signature, which Gatekeeper blocks on
+other Macs until the player right-clicks > Open. The editor looks for "Developer ID Application" certificates in your
+login keychain (you need a paid Apple Developer Program membership) and the row's CHANGE button cycles through:
+
+- **AD-HOC**: the default; fine for your own Mac.
+- **SIGN**: Developer ID signature with the hardened runtime and a secure timestamp (`MacSigning.sign`). It re-signs
+  every dylib inside the jars (refreshing the `.sha1` files LWJGL checks them against), every loose Mach-O file, the
+  embedded runtime and the app, with the JVM's entitlements (JIT, writable code memory, unsigned extracted libraries;
+  the same set as `packaging/macos/entitlements.plist`). macOS still warns on first open until it is notarized.
+- **SIGN + NOTARIZE**: also zips the app, submits it with `notarytool` (usually a few minutes), staples the ticket
+  and runs a Gatekeeper check. It needs a keychain profile named `RetroEngine-notary`, made once with
+  `xcrun notarytool store-credentials RetroEngine-notary --apple-id <id> --team-id <TEAMID>`. A rejection prints the
+  `notarytool log` command that shows why.
+
+> **Candid note:** signing has been checked end to end (the signature verifies, LWJGL's hash check passes, and the
+> game starts and compiles scripts under the hardened runtime). Notarizing an exported game hasn't been run against
+> Apple's service yet, because it needs a Developer ID certificate.
+
+**JVM options in every export:** the project's heap size, `-XX:+UseG1GC` (pinned so low-memory machines don't fall
+back to the Serial collector), crash logs and heap dumps in the OS log folder, and
+`--sun-misc-unsafe-memory-access=allow` (LWJGL 3.4 still uses `sun.misc.Unsafe`; without it every launch logs a
+warning).
+
+**At start-up** exported games do this work on background threads, so later levels load without stopping:
+
+- compile every script (`-Dretro.noPrecompile=true` turns this off),
+- open the audio device (0.8 to 1 s on macOS) and decode every clip up to 4 MB,
+- import every rigged model (`.glb`, `.gltf`, `.fbx`, `.dae`),
+- read every scene file and its navmesh. Each read is handed to one level load, and the next read is queued at once.
+
+A level loaded in the first few seconds waits only for the pieces it uses.
+
+**Level loads.** When a level starts, `LevelPreloader` loads the meshes and textures of the new scene and of every
+prefab in the project during the load frame (up to 3 s, then the rest streams in during play). Prefab assets stay
+resident until the next level load, so the first spawn of each prefab type doesn't upload anything. The frame after
+a load gets a normal 1/60 s time step, so the load time never shows up as a jump in physics or animation.
 
 ### 1.3 Asset Cooking
 
@@ -158,7 +195,7 @@ alongside it. Choose the threshold with `-Dretro.log=debug|info|warn|error`. Old
 | NVIDIA `VkInstance` stack overflow       | LWJGL `MemoryStack` raised to 1 MB before any thread starts |
 | Crash mid-write of pipeline cache        | Atomic write. Validated against device UUID on load |
 | GPU lacks Vulkan 1.3 / Metal 3 features  | Clear startup error naming the missing feature. macOS falls back from Metal to MoltenVK |
-| More than 64 skinned entities / unanimated rig | Drawn in bind pose through the skinned pipeline, never with the wrong vertex stride (Volume 3 §2.2) |
+| More than 2,048 skinned entities / unanimated rig | Drawn in bind pose through the skinned pipeline, never with the wrong vertex stride (Volume 3 §2.2) |
 | No audio device / no `ALC_EXT_EFX`       | Audio calls become no-ops. Reverb zones switch off (Volume 1 §4) |
 | `loadScene` with a bad path              | Transition aborted before the running scene is torn down (Volume 1 §1.4.1) |
 | Script leaves a bus muted / input suspended | Stop resets the runtime mixer layer and `CharacterController.inputEnabled` |
@@ -271,7 +308,7 @@ Repeatable numbers need a repeatable setup:
    - *Static load* (`BenchStatic`): 1,000 meshes, 1 material. Tests draw submission.
    - *Light load* (`BenchLights`): 32 point + 8 spot lights. Tests the lighting path.
    - *Physics load* (`BenchPhysics`): 500 dynamic boxes dropped on a plane. Tests the solver and broadphase.
-   - *Skinning load* (`BenchSkinning`): 64 animated skinned characters (the per-frame palette cap).
+   - *Skinning load* (`BenchSkinning`): 64 animated skinned characters.
    - *Particle load* (`BenchParticles`): 32 systems (the per-frame batch cap) × 4,096 particles, half additive, half
      alpha.
    - *Navigation load* (`BenchNavigation`): 100 `NavMeshAgent`s re-pathing across a baked mesh. `findPath` must not
@@ -299,6 +336,15 @@ totals at shutdown. It needs the [Vulkan SDK](https://vulkan.lunarg.com). Withou
 normally. On a Mac with more than one Vulkan driver installed, choose MoltenVK with
 `VK_DRIVER_FILES=/usr/local/share/vulkan/icd.d/MoltenVK_icd.json`. Metal has its own validation, enabled with
 `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1` in the environment.
+
+At 1.0rc, RenderCheck and the Skinning, Particles, Lights, Navigation and Physics benchmark scenes report no
+validation errors or warnings on MoltenVK. MoltenVK's message about blending on the pick target is its own bug (the
+pick pipelines never blend) and is filtered out. Metal's API and shader validation report nothing on RenderCheck,
+Skinning, Particles and Lights.
+
+**Slow frames.** `-Dretro.logSlowFrames=<ms>` logs every frame slower than that, split into the same phases as the F3
+overlay (POLL, UPDATE, SUBMIT, RENDER, PRESENT, PACE). A long UPDATE is scripts, physics or a level load; a long RENDER
+is waiting on the GPU or the display; a long POLL is the OS window event pump.
 
 **GPU loss.** `--simulate-gpu-loss <frames>` makes either backend report a lost device after that many frames. The game
 should show the "graphics card stopped responding" dialog and exit with code 4. The editor should also back up an

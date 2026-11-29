@@ -103,6 +103,8 @@ public class AssetStreamer {
 
     // ~10 s at 60 FPS before an unreferenced asset is evicted; the sweep itself runs every ~2 s
     private static final int EVICTION_GRACE_FRAMES = 600;
+    /** Kept resident whether drawn or not (a level's spawnable prefabs), until {@link #setPinned} replaces the set. */
+    private final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final int SWEEP_INTERVAL_FRAMES = 120;
 
     /** Last render frame that referenced a streamed asset; created once per load, then stamped allocation-free. */
@@ -201,6 +203,7 @@ public class AssetStreamer {
         for (int i = trackedResidency.size() - 1; i >= 0; i--) {
             Residency entry = trackedResidency.get(i);
             if (frame - entry.lastReferencedFrame < EVICTION_GRACE_FRAMES) continue;
+            if (pinned.contains(entry.key)) continue;
 
             // Entries no longer in their table (superseded by a newer load) are just untracked, otherwise they would be
             // re-checked on every sweep forever
@@ -398,6 +401,35 @@ public class AssetStreamer {
     private void failTexture(String filePath, String reason) {
         failedTextures.put(filePath, new File(filePath).lastModified());
         System.err.println("[AssetStreamer] Could not load texture '" + filePath + "': " + reason);
+    }
+
+    /**
+     * Requests every mesh and texture and blocks until each has loaded (and been handed to the GPU) or failed, or
+     * {@code timeoutMs} passes. A level load calls this so its assets don't stream in over the following frames, where
+     * each first upload cost a frame. Returns how many were still loading at the timeout.
+     */
+    public int preloadAndWait(java.util.Collection<String> meshes, java.util.Collection<String> textures, long timeoutMs) {
+        for (String m : meshes) requestModelAsync(m);
+        for (String t : textures) requestTextureAsync(t);
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        while (true) {
+            int pending = 0;
+            for (String m : meshes) if (m != null && !modelCache.containsKey(m) && activeModelRequests.contains(m)) pending++;
+            for (String t : textures) if (t != null && !textureCache.containsKey(t) && activeTextureRequests.contains(t)) pending++;
+            if (pending == 0 || System.nanoTime() >= deadline) return pending;
+            try {
+                Thread.sleep(1L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return pending;
+            }
+        }
+    }
+
+    /** Replaces the set of assets the residency sweep never evicts. */
+    public void setPinned(java.util.Collection<String> keys) {
+        pinned.clear();
+        for (String k : keys) if (k != null) pinned.add(k);
     }
 
     public boolean isMeshLoaded(String filePath) {

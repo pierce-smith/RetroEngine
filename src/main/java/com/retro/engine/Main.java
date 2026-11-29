@@ -167,6 +167,16 @@ public class Main {
 
     private static int runGame(EngineContext context, String[] args) {
         com.retro.engine.ecs.SceneWorld world = context.getEditorManager().getSceneManager();
+        // Levels after the first then load without stopping to compile scripts, open the audio device, import rigs, decode
+        // clips or parse the scene
+        com.retro.engine.scripting.ScriptEngine.precompileProjectScripts();
+        com.retro.engine.audio.AudioEngine.initializeInBackground();
+        String assetsRoot = com.retro.engine.scripting.ScriptEngine.getProjectAssetsRoot();
+        if (assetsRoot != null) {
+            com.retro.engine.assets.RigPrewarmer.start(new java.io.File(assetsRoot));
+            com.retro.engine.audio.AudioEngine.prewarmClips(new java.io.File(assetsRoot));
+            com.retro.engine.ecs.ScenePrefetcher.start(new java.io.File(assetsRoot), world.getAssetDatabase());
+        }
         RuntimeLoop loop = new RuntimeLoop(false);
         String bench = EngineContext.findCliValue(args, "--bench");
         if (bench != null) {
@@ -247,6 +257,7 @@ public class Main {
             return EXIT_STARTUP_FAILED;
         }
 
+        com.retro.engine.scripting.ScriptEngine.precompileProjectScripts();
         RuntimeLoop loop = new RuntimeLoop(true);
         loop.setMaxFrames(frames);
         loop.run(context, world);

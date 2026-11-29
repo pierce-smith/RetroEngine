@@ -95,6 +95,13 @@ public final class StandaloneExporter {
         public final boolean includeHaptics;
         /** Optional application icon in {@link Platform#iconExtension()} format; null keeps the default icon. */
         public final File iconFile;
+        /**
+         * macOS only: a "Developer ID Application: ..." identity to sign with (see {@link MacSigning}); null keeps the
+         * ad-hoc signature, which other Macs block until the player right-clicks > Open.
+         */
+        public final String macSignIdentity;
+        /** macOS only, with {@link #macSignIdentity}: a notarytool keychain profile to notarize with; null skips it. */
+        public final String macNotaryProfile;
 
         public Request(File projectDir, File exportDir, String executableName, Platform platform, String startupScene,
                        File targetJdk, boolean includeHaptics) {
@@ -103,6 +110,13 @@ public final class StandaloneExporter {
 
         public Request(File projectDir, File exportDir, String executableName, Platform platform, String startupScene,
                        File targetJdk, boolean includeHaptics, File iconFile) {
+            this(projectDir, exportDir, executableName, platform, startupScene, targetJdk, includeHaptics, iconFile, null, null);
+        }
+
+        public Request(File projectDir, File exportDir, String executableName, Platform platform, String startupScene,
+                       File targetJdk, boolean includeHaptics, File iconFile, String macSignIdentity, String macNotaryProfile) {
+            this.macSignIdentity = (macSignIdentity == null || macSignIdentity.isBlank()) ? null : macSignIdentity;
+            this.macNotaryProfile = (this.macSignIdentity == null || macNotaryProfile == null || macNotaryProfile.isBlank()) ? null : macNotaryProfile;
             this.iconFile = iconFile;
             this.projectDir = projectDir;
             this.exportDir = exportDir;
@@ -499,8 +513,10 @@ public final class StandaloneExporter {
         String logName = req.executableName.replace(' ', '_'); // no spaces: a jpackage option is one token
         List<String> opts = new ArrayList<>(List.of(
             "-Xms256m", "-Xmx" + maxHeapMb + "m",
+            "-XX:+UseG1GC", // Pinned, same as the editor (engineJvmArgs in build.gradle.kts)
             "-Dorg.lwjgl.system.stack.size=128",
             "--enable-native-access=ALL-UNNAMED",
+            "--sun-misc-unsafe-memory-access=allow", // LWJGL 3.4 still uses it. Without this, every launch logs a warning
             // No console when launched from Finder / Explorer: Main tees output into the OS log folder
             "-Dretro.packaged=true",
             "-D" + Main.LOG_NAME_PROPERTY + "=" + logName,
@@ -775,7 +791,12 @@ public final class StandaloneExporter {
         File[] icons = new File(contents, "Resources").listFiles((d, n) -> n.endsWith(".icns"));
         String icon = (icons != null && icons.length > 0) ? icons[0].getName() : null;
         Files.writeString(new File(contents, "Info.plist").toPath(), infoPlist(req.executableName, icon));
-        adHocSign(app);
+        if (req.macSignIdentity != null) {
+            MacSigning.sign(app, req.macSignIdentity, msg -> progress.report(0.92f, msg));
+            if (req.macNotaryProfile != null) MacSigning.notarize(app, req.macNotaryProfile, msg -> progress.report(0.95f, msg));
+        } else {
+            adHocSign(app);
+        }
         refreshFinderIcon(app);
     }
 
@@ -960,7 +981,7 @@ public final class StandaloneExporter {
         });
     }
 
-    private static void deleteRecursively(Path root) throws IOException {
+    static void deleteRecursively(Path root) throws IOException {
         if (!Files.exists(root)) return;
         try (var stream = Files.walk(root)) {
             for (Path p : (Iterable<Path>) stream.sorted(java.util.Comparator.reverseOrder())::iterator) {

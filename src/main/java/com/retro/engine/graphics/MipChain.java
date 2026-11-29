@@ -50,28 +50,50 @@ public final class MipChain {
         return new MipChain(pixels, widths, heights, offsets);
     }
 
+    /** Separable [1 3 3 1] tent over each output texel's 4x4 source neighbourhood. */
+    private static final int[] TENT = { 1, 3, 3, 1 };
+
     /**
-     * 2x2 box filter. Color is weighted by alpha, so the invisible texels around a cutout don't bleed a dark or colored
-     * fringe into it. Odd edges clamp to the last row and column.
+     * 4x4 tent filter. A 2x2 box kept a one-texel checker at full contrast in the level just above gray, which
+     * no sampler can show without moiré; the tent leaves it at half contrast. Color is weighted by alpha, so the
+     * invisible texels around a cutout don't bleed a dark or colored fringe into it. Edges clamp to the last row and
+     * column.
      */
     private static void downsample(byte[] p, int src, int srcW, int srcH, int dst, int dstW, int dstH) {
+        int[] rows = new int[4], cols = new int[4];
         for (int y = 0; y < dstH; y++) {
-            int y0 = Math.min(y * 2, srcH - 1), y1 = Math.min(y * 2 + 1, srcH - 1);
+            for (int k = 0; k < 4; k++) rows[k] = Math.max(0, Math.min(y * 2 - 1 + k, srcH - 1));
             for (int x = 0; x < dstW; x++) {
-                int x0 = Math.min(x * 2, srcW - 1), x1 = Math.min(x * 2 + 1, srcW - 1);
-                int a = src + (y0 * srcW + x0) * 4, b = src + (y0 * srcW + x1) * 4;
-                int c = src + (y1 * srcW + x0) * 4, d = src + (y1 * srcW + x1) * 4;
-                int aa = p[a + 3] & 0xFF, ab = p[b + 3] & 0xFF, ac = p[c + 3] & 0xFF, ad = p[d + 3] & 0xFF;
-                int alphaSum = aa + ab + ac + ad;
-                int out = dst + (y * dstW + x) * 4;
-                for (int ch = 0; ch < 3; ch++) {
-                    int va = p[a + ch] & 0xFF, vb = p[b + ch] & 0xFF, vc = p[c + ch] & 0xFF, vd = p[d + ch] & 0xFF;
-                    int value = alphaSum > 0
-                            ? (va * aa + vb * ab + vc * ac + vd * ad + alphaSum / 2) / alphaSum
-                            : (va + vb + vc + vd + 2) / 4;
-                    p[out + ch] = (byte) value;
+                for (int k = 0; k < 4; k++) cols[k] = Math.max(0, Math.min(x * 2 - 1 + k, srcW - 1));
+                long r = 0, g = 0, b = 0, plainR = 0, plainG = 0, plainB = 0, alphaSum = 0;
+                for (int ky = 0; ky < 4; ky++) {
+                    int rowBase = src + rows[ky] * srcW * 4;
+                    for (int kx = 0; kx < 4; kx++) {
+                        int at = rowBase + cols[kx] * 4;
+                        int w = TENT[ky] * TENT[kx];
+                        int a = p[at + 3] & 0xFF;
+                        int wa = w * a;
+                        int cr = p[at] & 0xFF, cg = p[at + 1] & 0xFF, cb = p[at + 2] & 0xFF;
+                        r += (long) cr * wa;
+                        g += (long) cg * wa;
+                        b += (long) cb * wa;
+                        plainR += (long) cr * w;
+                        plainG += (long) cg * w;
+                        plainB += (long) cb * w;
+                        alphaSum += wa;
+                    }
                 }
-                p[out + 3] = (byte) ((alphaSum + 2) / 4);
+                int out = dst + (y * dstW + x) * 4;
+                if (alphaSum > 0) {
+                    p[out] = (byte) ((r + alphaSum / 2) / alphaSum);
+                    p[out + 1] = (byte) ((g + alphaSum / 2) / alphaSum);
+                    p[out + 2] = (byte) ((b + alphaSum / 2) / alphaSum);
+                } else {
+                    p[out] = (byte) ((plainR + 32) / 64);
+                    p[out + 1] = (byte) ((plainG + 32) / 64);
+                    p[out + 2] = (byte) ((plainB + 32) / 64);
+                }
+                p[out + 3] = (byte) ((alphaSum + 32) / 64);
             }
         }
     }

@@ -15,9 +15,7 @@ import com.retro.engine.editor.ViewportCamera;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Builds game UI (HUD) geometry from the scene's {@link UICanvasComponent}s into a private 2D batch, clipped to the
@@ -61,7 +59,7 @@ public final class GameUIRenderer {
     private static final Comparator<UIElement> ELEMENT_ORDER = (a, b) -> Float.compare(a.sortOrder, b.sortOrder);
 
     private final UIGeometryBatch.Buffer buffer = new UIGeometryBatch.Buffer(8192);
-    private final Map<String, Entity> entitiesById = new HashMap<>();
+    private final IdIndex entitiesById = new IdIndex(); // rebuilt every frame; a HashMap allocated a node per entity
     private final List<CanvasRef> canvases = new ArrayList<>();
     private final List<CanvasRef> canvasPool = new ArrayList<>();
     private final float[] viewScratch = new float[16];
@@ -417,5 +415,56 @@ public final class GameUIRenderer {
         int gi = Math.round(Math.max(0.0f, Math.min(1.0f, g)) * 255.0f);
         int bi = Math.round(Math.max(0.0f, Math.min(1.0f, b)) * 255.0f);
         return (ri << 16) | (gi << 8) | bi;
+    }
+
+    /** Entity id -> entity, open addressing over reused arrays, so rebuilding it every frame allocates nothing. */
+    static final class IdIndex {
+        private String[] keys = new String[64];
+        private Entity[] values = new Entity[64];
+        private int size;
+
+        void clear() {
+            if (size == 0) return;
+            java.util.Arrays.fill(keys, null);
+            java.util.Arrays.fill(values, null);
+            size = 0;
+        }
+
+        void put(String key, Entity value) {
+            if ((size + 1) * 2 > keys.length) grow();
+            int mask = keys.length - 1;
+            for (int i = key.hashCode() & mask; ; i = (i + 1) & mask) {
+                String k = keys[i];
+                if (k == null) {
+                    keys[i] = key;
+                    values[i] = value;
+                    size++;
+                    return;
+                }
+                if (k.equals(key)) {
+                    values[i] = value;
+                    return;
+                }
+            }
+        }
+
+        Entity get(String key) {
+            if (key == null) return null;
+            int mask = keys.length - 1;
+            for (int i = key.hashCode() & mask; ; i = (i + 1) & mask) {
+                String k = keys[i];
+                if (k == null) return null;
+                if (k.equals(key)) return values[i];
+            }
+        }
+
+        private void grow() {
+            String[] oldKeys = keys;
+            Entity[] oldValues = values;
+            keys = new String[oldKeys.length * 2];
+            values = new Entity[oldKeys.length * 2];
+            size = 0;
+            for (int i = 0; i < oldKeys.length; i++) if (oldKeys[i] != null) put(oldKeys[i], oldValues[i]);
+        }
     }
 }

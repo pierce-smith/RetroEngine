@@ -5,7 +5,6 @@ import com.retro.engine.graphics.SceneLights;
 
 import org.lwjgl.system.MemoryUtil;
 
-import java.nio.FloatBuffer;
 
 import static org.lwjgl.system.JNI.invokePPP;
 import static org.lwjgl.system.macosx.ObjCRuntime.*;
@@ -106,12 +105,11 @@ public class MetalUniformStream {
     // passFlags bit 5: decal blending in the lit shader, with the opacity in matParams.w and growth in matParams.y
     public static final int PASS_FLAG_DECAL = 32;
 
-    // Bone palettes (64 column-major float4x4) are too large for the 256-byte uniform slot,
-    // so they stream through a dedicated ring buffer referenced from each skinned draw's DrawArgs.bones.
-    public static final int MAX_PALETTE_BONES = 64;
-    public static final long BONE_PALETTE_STRIDE = MAX_PALETTE_BONES * 64L;
-    public static final int MAX_SKINNED_ENTITIES_PER_FRAME = 64;
-    private static final long BONE_FRAME_SLOT_SIZE = BONE_PALETTE_STRIDE * MAX_SKINNED_ENTITIES_PER_FRAME;
+    // Bone palettes (SkinningLimits.MAX_BONES column-major float4x4) are too large for the 256-byte uniform slot,
+    // so they stream through a dedicated ring buffer referenced from each skinned draw's DrawArgs.bones. Each frame's
+    // region holds paletteCapacity palettes and grows like the draw buffers do
+    public static final int MAX_PALETTE_BONES = com.retro.engine.graphics.SkinningLimits.MAX_BONES;
+    public static final long BONE_PALETTE_STRIDE = com.retro.engine.graphics.SkinningLimits.PALETTE_STRIDE;
 
     private long streamingUniformBuffer = 0L;
     private long bonePaletteBuffer = 0L;
@@ -121,6 +119,7 @@ public class MetalUniformStream {
     private long bonePaletteAddress = 0L;
     private int frameIndex = 0;
     private int drawCapacity = INITIAL_DRAW_CAPACITY;
+    private int paletteCapacity = com.retro.engine.graphics.SkinningLimits.INITIAL_CHARACTERS;
     private long lightBlockFrameOffset, frameSlotSize, drawArgsFrameSize;
 
     private final float[] matP = new float[16];
@@ -144,8 +143,34 @@ public class MetalUniformStream {
         long send = device.getObjcMsgSend();
 
         allocateDrawBuffers(d, send);
-        bonePaletteBuffer = MetalBuffer.createUniformBuffer(d, send, BONE_FRAME_SLOT_SIZE * RING_SLOTS);
+        allocatePaletteBuffer(d, send);
+    }
+
+    private void allocatePaletteBuffer(long d, long send) {
+        bonePaletteBuffer = MetalBuffer.createUniformBuffer(d, send, paletteFrameSize() * RING_SLOTS);
         bonePaletteAddress = MetalBuffer.gpuAddress(bonePaletteBuffer, send);
+    }
+
+    private long paletteFrameSize() {
+        return BONE_PALETTE_STRIDE * paletteCapacity;
+    }
+
+    /** Animated characters one frame's palette region holds. */
+    public int getPaletteCapacity() { return paletteCapacity; }
+
+    /** True when {@code characters} palettes don't fit and the region can still grow; see {@link #growPalettesTo}. */
+    public boolean palettesNeedGrowth(int characters) {
+        return characters > paletteCapacity && paletteCapacity < com.retro.engine.graphics.SkinningLimits.MAX_CHARACTERS;
+    }
+
+    /** Replaces the palette buffer with a larger one. Every frame that could read the old one must have retired. */
+    public void growPalettesTo(MetalDevice device, int characters) {
+        long send = device.getObjcMsgSend();
+        if (bonePaletteBuffer != 0L) invokePPP(bonePaletteBuffer, sel_registerName("release"), send);
+        paletteCapacity = com.retro.engine.graphics.SkinningLimits.capacityFor(characters);
+        allocatePaletteBuffer(device.getDevice(), send);
+        System.out.println("[MetalUniformStream] Scene has " + characters + " animated characters; palette buffer grown to "
+                + paletteCapacity + ".");
     }
 
     private void allocateDrawBuffers(long d, long send) {
@@ -202,16 +227,16 @@ public class MetalUniformStream {
     }
 
     public long getBonePaletteOffset(int skinnedIndex) {
-        return frameIndex * BONE_FRAME_SLOT_SIZE + skinnedIndex * BONE_PALETTE_STRIDE;
+        return frameIndex * paletteFrameSize() + skinnedIndex * BONE_PALETTE_STRIDE;
     }
 
-    /** Copies up to 64 column-major 4x4 matrices into the current frame's palette slot. */
-    public void writeBonePalette(long pBoneContents, int skinnedIndex, float[][] palette) {
-        if (pBoneContents == 0L || palette == null) return;
-        FloatBuffer fb = MemoryUtil.memFloatBuffer(pBoneContents + getBonePaletteOffset(skinnedIndex), MAX_PALETTE_BONES * 16);
-        int count = Math.min(palette.length, MAX_PALETTE_BONES);
+    /** Copies a palette's first {@code bones} column-major 4x4 matrices into the current frame's palette slot. */
+    public void writeBonePalette(long pBoneContents, int skinnedIndex, float[][] palette, int bones) {
+        if (pBoneContents == 0L || palette == null || skinnedIndex < 0 || skinnedIndex >= paletteCapacity) return;
+        long base = pBoneContents + getBonePaletteOffset(skinnedIndex);
+        int count = com.retro.engine.graphics.SkinningLimits.bonesToUpload(palette, bones);
         for (int b = 0; b < count; b++) {
-            fb.put(palette[b], 0, 16);
+            com.retro.engine.graphics.NativeFloats.putMatrix(base + b * 64L, palette[b]);
         }
     }
 
@@ -224,8 +249,7 @@ public class MetalUniformStream {
 
     /** Writes this frame's light-space matrix into the uniform slot at baseAddr. */
     public void writeLightSpaceMatrix(long baseAddr) {
-        FloatBuffer fb = MemoryUtil.memFloatBuffer(baseAddr + OFFSET_LIGHT_SPACE, 16);
-        fb.put(matLightSpace);
+        com.retro.engine.graphics.NativeFloats.putMatrix(baseAddr + OFFSET_LIGHT_SPACE, matLightSpace);
     }
 
     // Directional light, premultiplied ambient and fog colors converted for the color space ([dir rgb, ambient rgb, fog rgb]).

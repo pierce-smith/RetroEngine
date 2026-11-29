@@ -1,6 +1,9 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// Highest bone index in a palette; keep in step with AnimatorComponent.MAX_BONES - 1
+constant uint MAX_BONE_ID = 127u;
+
 // Color-ID picking pass into an RGBA8Uint target: each covered pixel receives the draw's 32-bit pick ID packed
 // little-endian (r = bits 0-7 ... a = bits 24-31), so a host read of the texel's four bytes yields the ID.
 // The render pass clears to the default (0, 0, 0, 1), so the alpha byte is stored XOR 1: the cleared background
@@ -82,10 +85,10 @@ vertex PickVertexOut pickVertexMain(uint vertexID [[vertex_id]],
         float4 w = float4(vertices[idx+26], vertices[idx+27], vertices[idx+28], vertices[idx+29]);
         float totalWeight = w.x + w.y + w.z + w.w;
         if (totalWeight > 0.001) {
-            float4x4 skin = bones[min(boneIds[idx+22], 63u)] * w.x
-                          + bones[min(boneIds[idx+23], 63u)] * w.y
-                          + bones[min(boneIds[idx+24], 63u)] * w.z
-                          + bones[min(boneIds[idx+25], 63u)] * w.w;
+            float4x4 skin = bones[min(boneIds[idx+22], MAX_BONE_ID)] * w.x
+                          + bones[min(boneIds[idx+23], MAX_BONE_ID)] * w.y
+                          + bones[min(boneIds[idx+24], MAX_BONE_ID)] * w.z
+                          + bones[min(boneIds[idx+25], MAX_BONE_ID)] * w.w;
             localPos = (skin * (1.0 / totalWeight)) * localPos;
         }
     }

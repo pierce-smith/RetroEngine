@@ -42,7 +42,7 @@ public final class NavMeshSystem {
     /** Loads the {@code .navmesh} that sits next to the given scene file (clears the mesh when there is none). */
     public void loadForScene(String sceneDiskPath) {
         String path = NavMesh.pathForScene(sceneDiskPath);
-        NavMesh loaded = (path != null) ? NavMesh.load(new File(path)) : null;
+        NavMesh loaded = (path != null) ? NavMesh.loadCached(new File(path)) : null;
         setMesh(loaded);
         if (loaded != null) System.out.println("[NavMesh] Loaded " + loaded.polyCount + " polygons from " + path);
     }
@@ -74,10 +74,27 @@ public final class NavMeshSystem {
         return changed;
     }
 
+    /**
+     * Paths planned per update at most. Each one costs 0.2 to 0.8 ms on a mesh of a few thousand polygons, so 100
+     * agents repathing on the same frame used to stall it for 25 to 90 ms. The rest keep following their old path and
+     * are planned on later frames, round-robin from where the last frame stopped. It's a count, not a time budget, so
+     * runs with the same seed stay deterministic.
+     */
+    static final int MAX_PLANS_PER_UPDATE = 8;
+
+    private int plansLeft;
+    private int planCursor;
+    private int firstDenied;
+
     public void update(float dt, List<Entity> entities) {
         if (entities == null || dt <= 0.0f) return;
         boolean gatesChanged = syncGates(entities);
-        for (int i = 0; i < entities.size(); i++) {
+        int count = entities.size();
+        int start = (planCursor < count) ? planCursor : 0;
+        plansLeft = MAX_PLANS_PER_UPDATE;
+        firstDenied = -1;
+        for (int k = 0; k < count; k++) {
+            int i = (start + k) % count;
             Entity e = entities.get(i);
             if (e == null) continue;
             NavMeshAgent agent = e.getComponent(NavMeshAgent.class);
@@ -88,15 +105,26 @@ public final class NavMeshSystem {
                 agent.pathPending = true;
                 agent.awaitingRoute = false;
             }
+            boolean wanted = agent.pathPending;
             updateAgent(agent, t, e.getComponent(CharacterControllerComponent.class), dt);
+            if (firstDenied < 0 && agent.pathPending && wanted) firstDenied = i;
         }
+        // Next frame starts with the first agent this one had to make wait
+        planCursor = (firstDenied >= 0) ? firstDenied : start;
+    }
+
+    /** Takes one plan from this update's budget; false when it is spent and the request must wait a frame. */
+    private boolean takePlan() {
+        if (plansLeft <= 0) return false;
+        plansLeft--;
+        return true;
     }
 
     private void updateAgent(NavMeshAgent a, Transform t, CharacterControllerComponent cc, float dt) {
         float px = t.posX, pz = t.posZ;
         float footY = t.posY - a.baseOffset;
 
-        if (a.pathPending) {
+        if (a.pathPending && takePlan()) {
             a.pathPending = false;
             plan(a, px, footY, pz);
         }
@@ -121,7 +149,9 @@ public final class NavMeshSystem {
 
             boolean last = a.cornerIndex >= a.cornerCount - 1;
             if (last && a.pathTruncated && toLen <= CORNER_REACHED) {
-                plan(a, px, footY, pz); // Corner list ran out before the destination: continue from here
+                // Corner list ran out before the destination: continue from here (or next frame, holding still)
+                if (takePlan()) plan(a, px, footY, pz);
+                else a.pathPending = true;
             } else if (last && !a.pathTruncated && remaining <= Math.max(a.stoppingDistance, ARRIVE_EPSILON)) {
                 a.awaitingRoute = a.pathPartial; // Stopped as close as it could get
                 a.clearPath(); // Arrived

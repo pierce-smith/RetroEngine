@@ -318,6 +318,7 @@ public class SceneRenderPipeline {
                     // Blobs off: skip the per-draw downward raycast; an infinite clearance also fades any blob to zero
                     cmd.groundY = shadowBlobs ? groundIndex.highestSurfaceBelow(ei, wt.px(), wt.py(), wt.pz()) : Float.NEGATIVE_INFINITY;
                     cmd.bonePalette = (anim != null && anim.skeleton != null) ? anim.bonePaletteMatrices : null;
+                    cmd.bonePaletteCount = cmd.bonePalette != null ? anim.skeleton.getBoneCount() : 0;
                     cmd.pickId = ViewportPanel.pickIdFor(entity);
                     cmd.unlit = drawn.unlit;
                     if (mat != null) {
@@ -474,7 +475,10 @@ public class SceneRenderPipeline {
                 }
                 if (piece.skinned) {
                     AnimatorComponent animator = target.getComponent(AnimatorComponent.class);
-                    if (animator != null && animator.skeleton != null) cmd.bonePalette = animator.bonePaletteMatrices;
+                    if (animator != null && animator.skeleton != null) {
+                        cmd.bonePalette = animator.bonePaletteMatrices;
+                        cmd.bonePaletteCount = animator.skeleton.getBoneCount();
+                    }
                 }
                 cmd.sortKey = RenderQueue.packKey(true, RenderQueue.PASS_SCENE, 0, 0, 0);
                 draws++;
@@ -610,6 +614,7 @@ public class SceneRenderPipeline {
 
         // Keep the nearest MAX_BATCHES systems when there are more
         int first = Math.max(0, systems - ParticleDrawList.MAX_BATCHES);
+        if (first > 0) RenderLimits.warnOverCapacity("visible particle systems", ParticleDrawList.MAX_BATCHES, "The farthest ones are not drawn.");
         for (int si = first; si < systems; si++) {
             ParticleSystem ps = particleSystems[si];
             particleSystems[si] = null; // don't retain components between frames

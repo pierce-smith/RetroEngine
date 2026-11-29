@@ -53,6 +53,15 @@ Starting out as a 1-month proof-of-concept, RetroEngine now implements a fully f
 - Download your platform's version from the Releases section if on Windows or Apple Silicon. If on Linux or an Intel Mac, you will need to compile from source. Linux support is experimental for now: CI runs the tests there, but it hasn't been tested on real hardware.
 - To get the most updated version, compiling from source is always recommended. Versions in the Releases section will be updated after a certain amount of commits to the source code.
 
+**From download to a rendered scene:**
+
+1. Open the editor (`RetroEngine.app` / `RetroEngine.exe`, or `./gradlew run` from source). No environment variables are needed.
+2. **File > New Project...**, pick **First Person Example**, choose a folder and name it.
+3. The startup scene opens in the viewport. Press **Play** to walk around (WASD + mouse, Esc to release the mouse).
+4. **File > Export Standalone Build...** makes a game you can hand to someone else. On macOS, see the MAC SIGNING row (Volume 5 §1.2) so it opens on other Macs.
+
+Before building something big, read [docs/LIMITS.md](docs/LIMITS.md). Coming from a beta? See [docs/UPGRADING.md](docs/UPGRADING.md).
+
 ### Running the Tests
 
 `./gradlew test` runs the automated suite. It needs no GPU or window. See Volume 5 §3.0 for how it works.

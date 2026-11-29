@@ -18,6 +18,8 @@ import com.retro.engine.graphics.SceneRenderPipeline;
 public class RuntimeLoop {
 
     private static final float TARGET_HEADLESS_TICK_TIME = 1.0f / 60.0f; // 60 Hz headless tick
+    /** Time step for the first frame after a level load, in seconds (one 60 Hz frame). */
+    private static final float LOADED_LEVEL_FIRST_STEP = 1.0f / 60.0f;
     private static final long MAX_BENCH_FPS = 2000L; // Sizes the capture buffer; faster frames past the end go uncounted
 
     private boolean running = false;
@@ -158,6 +160,12 @@ public class RuntimeLoop {
             sceneWorld.play();
         }
 
+        // The startup scene's assets load before the first frame, so they don't stream in over the frames after it
+        int seenSceneLoads = sceneWorld.getSceneLoadCount();
+        if (!headless) LevelPreloader.preload(sceneWorld, streamingService, sceneWorld.getAssetDatabase(),
+                com.retro.engine.scripting.ScriptEngine.getProjectAssetsRoot());
+        boolean capNextDelta = false;
+
         long lastTime = System.nanoTime();
 
         Log.info("RuntimeLoop", "Executing Standalone Game Loop (Headless Mode: " + headless + ")");
@@ -185,6 +193,12 @@ public class RuntimeLoop {
             }
             float rawDeltaTime = (currentTime - lastTime) / 1_000_000_000.0f;
             lastTime = currentTime;
+            if (capNextDelta) {
+                // The level load isn't game time: without this, the new level's first frame simulated the whole load
+                // as one step, and its physics and animation jumped
+                rawDeltaTime = Math.min(rawDeltaTime, LOADED_LEVEL_FIRST_STEP);
+                capNextDelta = false;
+            }
 
             float deltaTime = Math.min(Math.max(rawDeltaTime, 0.0001f), EngineLoop.MAX_FRAME_DELTA);
 
@@ -202,6 +216,13 @@ public class RuntimeLoop {
                 sceneWorld.update(deltaTime);
                 com.retro.engine.scripting.Game.applyPending();
                 if (!running) break;
+                if (sceneWorld.getSceneLoadCount() != seenSceneLoads) {
+                    // A script changed level this frame: load its assets now, while the screen is cutting anyway
+                    seenSceneLoads = sceneWorld.getSceneLoadCount();
+                    LevelPreloader.preload(sceneWorld, streamingService, sceneWorld.getAssetDatabase(),
+                            com.retro.engine.scripting.ScriptEngine.getProjectAssetsRoot());
+                    capNextDelta = true;
+                }
                 timings.mark(FrameTimings.UPDATE);
 
                 // 3. Fullscreen viewport at the WindowHost size, viewed through the scene's Main Camera

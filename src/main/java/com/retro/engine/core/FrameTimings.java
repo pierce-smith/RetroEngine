@@ -58,7 +58,14 @@ public final class FrameTimings {
         lastMarkNs = nowNs;
     }
 
+    /** {@code -Dretro.logSlowFrames=<ms>}: logs the phase breakdown of every frame slower than that. Off by default. */
+    private static final float SLOW_FRAME_MS = Float.parseFloat(System.getProperty("retro.logSlowFrames", "0"));
+
+    private long finishedFrames;
+
     private void finishFrame(float frameMs) {
+        finishedFrames++;
+        if (SLOW_FRAME_MS > 0.0f && frameMs > SLOW_FRAME_MS && this == MAIN) logSlowFrame(frameMs);
         history[historyNext] = frameMs;
         historyNext = (historyNext + 1) % HISTORY;
         if (historyCount < HISTORY) historyCount++;
@@ -80,6 +87,15 @@ public final class FrameTimings {
             medianMs = percentile(sortScratch, historyCount, 0.5f);
             p99Ms = percentile(sortScratch, historyCount, 0.99f);
         }
+    }
+
+    private void logSlowFrame(float frameMs) {
+        StringBuilder sb = new StringBuilder("Slow frame ").append(finishedFrames).append(": ")
+                .append(Math.round(frameMs * 10) / 10.0f).append(" ms:");
+        for (int i = 0; i < PHASE_COUNT; i++) {
+            sb.append(' ').append(PHASE_NAMES[i]).append('=').append(Math.round(phaseNs[i] / 100_000.0) / 10.0f);
+        }
+        Log.info("FrameTimings", sb.toString());
     }
 
     /** Nearest-rank percentile of the first {@code count} values of the sorted array. */

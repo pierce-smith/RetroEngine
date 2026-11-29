@@ -81,7 +81,7 @@ public class SkeletonImporter {
             return null;
         }
 
-        String resolvedPath = file.getAbsolutePath();
+        String resolvedPath = cacheKey(file);
         long modified = file.lastModified(), length = file.length();
         CachedImport cached = importCache.get(resolvedPath);
         if (cached != null && cached.modified() == modified && cached.length() == length) return cached.result();
@@ -89,6 +89,15 @@ public class SkeletonImporter {
         SkeletonImportResult result = importModel(file);
         importCache.put(resolvedPath, new CachedImport(modified, length, result));
         return result;
+    }
+
+    /** Canonical path, so a prefab's relative path and a warm-up's absolute path find the same import. */
+    private static String cacheKey(File file) {
+        try {
+            return file.getCanonicalPath();
+        } catch (java.io.IOException e) {
+            return file.getAbsolutePath();
+        }
     }
 
     private static SkeletonImportResult importModel(File file) {
@@ -185,7 +194,7 @@ public class SkeletonImporter {
      * so both importers must build from scenes imported with {@link #STRUCTURE_FLAGS} (which fix the mesh list and
      * each mesh's bone set) and go through this method:
      * 1. skinned bones, in first-seen order across meshes (scene mesh order, then each mesh's bone order), so the bones
-     *    that carry vertex weights claim the lowest indices and fit the 64-bone GPU palette first;
+     *    that carry vertex weights claim the lowest indices and fit the GPU palette (AnimatorComponent.MAX_BONES) first;
      * 2. animated nodes without skin weights (e.g. a parent bone that deforms nothing), in channel order.
      * Parent links and local bind transforms come from the node hierarchy. Non-bone nodes between two bones (FBX pivot
      * helpers, armature nodes) are folded into the child's {@link Skeleton.BoneNode#preTransform} rather than dropped,

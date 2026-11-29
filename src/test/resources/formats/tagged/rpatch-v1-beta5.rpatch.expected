@@ -1,0 +1,8 @@
+R|applied=8
+S|rememberWhenLeft=false
+X|barrel=Barrel,null,pos=-4.0,0.0,0.0
+C|barrel|BoxCollider=size:1.0,trigger:false,with:Default,Player
+X|crate=Big Crate,null,pos=0.0,2.5,0.0
+C|crate|BoxCollider=size:3.25,trigger:false,with:
+X|sun=Sun,null,pos=0.0,0.0,0.0
+C|sun|BoxCollider=size:1.0,trigger:true,with:

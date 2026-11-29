@@ -39,7 +39,7 @@ class BenchmarkScenesTest {
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED",
                 "-Duser.home=" + dir.resolve("home"),
-                // Windows keeps saves under %APPDATA%, which user.home does not move: point that at the temp folder too
+                // Windows keeps saves under %APPDATA%, which user.home doesn't move, so point that at the temp folder too
                 "-D" + com.retro.engine.core.UserFolders.OVERRIDE_PROPERTY + "=" + dir.resolve("home").resolve("appdata"),
                 "-cp", System.getProperty("java.class.path"),
                 Main.class.getName(), "--headless", "--no-mods", "--frames", Integer.toString(FRAMES),

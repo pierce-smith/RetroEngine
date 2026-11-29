@@ -55,10 +55,10 @@ class TaggedFormatsTest {
     private static final Path TAGGED = Path.of("src/test/resources/formats/tagged");
 
     private static final String[] SCENES = {
-        "scene-v5-beta.rscene", "scene-v6-beta1.rscene", "scene-v8-beta3.rscene", "scene-v10-beta4.rscene",
+        "scene-v5-beta.rscene", "scene-v6-beta1.rscene", "scene-v8-beta3.rscene", "scene-v10-beta4.rscene", "scene-v12-beta5.rscene",
     };
     private static final String[] PREFABS = {
-        "prefab-v4-beta.prefab.bin", "prefab-v5-beta1.prefab.bin", "prefab-v7-beta3.prefab.bin", "prefab-v9-beta4.rprefab",
+        "prefab-v4-beta.prefab.bin", "prefab-v5-beta1.prefab.bin", "prefab-v7-beta3.prefab.bin", "prefab-v9-beta4.rprefab", "prefab-v10-beta5.rprefab",
     };
 
     /**
@@ -72,7 +72,7 @@ class TaggedFormatsTest {
             "Beta clamped volume to 1.0 on load; the range is now 0-2, and Beta's editor could never store more than 1");
 
     /** Whole project folders: settings, the asset directory, and a scene that references a texture by UUID. */
-    private static final String[] PROJECTS = { "project-beta1", "project-beta3", "project-beta4" };
+    private static final String[] PROJECTS = { "project-beta1", "project-beta3", "project-beta4", "project-beta5" };
 
     private static final String TEXTURE = "Assets/Textures/Brick.png";
     private static final String SCENE = "Assets/Scenes/Main.rscene";
@@ -82,6 +82,12 @@ class TaggedFormatsTest {
 
     private static final String[] CLIPS = { "clip-v1-beta4.ranim" };
 
+    /** Creation Kit scene deltas: the writer's diff of {@link #patchBaseline}, recorded as that scene after the patch. */
+    private static final String[] PATCHES = { "rpatch-v1-beta5.rpatch" };
+
+    /** Save slots. {@code com.retro.engine.save.TaggedSaveFormatsTest} reads them, because the format is package-private. */
+    static final String[] SAVES = { "save-v1-beta5.rsave" };
+
     @TempDir Path dir;
 
     static String[] projects() { return PROJECTS; }
@@ -89,6 +95,7 @@ class TaggedFormatsTest {
     static String[] navMeshes() { return NAVMESHES; }
 
     static String[] clips() { return CLIPS; }
+    static String[] patches() { return PATCHES; }
 
     static String[] scenes() { return SCENES; }
 
@@ -260,6 +267,62 @@ class TaggedFormatsTest {
         return sb.toString();
     }
 
+    @ParameterizedTest
+    @MethodSource("patches")
+    void releasedPatchAppliesTheSameWay(String fixture) throws IOException {
+        java.io.File assets = Files.createDirectories(dir.resolve("Assets")).toFile();
+        com.retro.engine.modding.SceneDeltaPatcher.Patch patch =
+                com.retro.engine.modding.SceneDeltaPatcher.parse(TAGGED.resolve(fixture).toFile(), "fixture_mod");
+        List<Entity> scene = patchBaseline();
+        com.retro.engine.ecs.SceneSettings settings = new com.retro.engine.ecs.SceneSettings();
+        com.retro.engine.modding.ModVirtualFileSystem vfs;
+        try { // Package-private factory: the VFS is public API, and the API freeze doesn't add methods for tests
+            var empty = com.retro.engine.modding.ModVirtualFileSystem.class.getDeclaredMethod("empty", java.io.File.class);
+            empty.setAccessible(true);
+            vfs = (com.retro.engine.modding.ModVirtualFileSystem) empty.invoke(null, assets);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        com.retro.engine.modding.SceneDeltaPatcher.Result r = new com.retro.engine.modding.SceneDeltaPatcher(vfs).apply(patch, scene, settings);
+        assertEquals(0, r.failed(), "operations failed");
+        assertMatches(fixture, false, "R|applied=" + r.applied() + "\n" + describePatched(scene, settings));
+    }
+
+    /** Same scene as src/test/fixturegen/PatchGen.java#baseline. */
+    private static List<Entity> patchBaseline() {
+        Entity sun = new Entity("sun", "Sun", null);
+        com.retro.engine.ecs.components.Light light = new com.retro.engine.ecs.components.Light();
+        light.intensity = 1.5f;
+        sun.addComponent(light);
+        Entity crate = new Entity("crate", "Crate", null);
+        crate.addComponent(new com.retro.engine.ecs.components.BoxCollider());
+        Entity lid = new Entity("lid", "Lid", null);
+        lid.parentId = crate.id;
+        crate.addChildId(lid.id);
+        return new ArrayList<>(List.of(sun, crate, lid));
+    }
+
+    /** Same text as src/test/fixturegen/PatchGen.java#describe. */
+    private static String describePatched(List<Entity> es, com.retro.engine.ecs.SceneSettings settings) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("S|rememberWhenLeft=").append(settings.rememberWhenLeft).append('\n');
+        List<Entity> sorted = new ArrayList<>(es);
+        sorted.sort((a, b) -> a.id.compareTo(b.id));
+        for (Entity e : sorted) {
+            var t = e.getTransform();
+            sb.append("X|").append(e.id).append("=").append(e.name).append(',').append(e.parentId)
+              .append(",pos=").append(t.posX).append(',').append(t.posY).append(',').append(t.posZ).append('\n');
+            for (Component c : e.getAllComponents()) {
+                if (c == t) continue;
+                sb.append("C|").append(e.id).append('|').append(c.getClass().getSimpleName());
+                if (c instanceof com.retro.engine.ecs.components.Light l) sb.append("=intensity:").append(l.intensity);
+                if (c instanceof com.retro.engine.ecs.components.BoxCollider b) sb.append("=size:").append(b.sizeX).append(",trigger:").append(b.isTrigger).append(",with:").append(b.collidesWith);
+                sb.append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
     /** The lists above must name every fixture on disk, so a new one can't be added and then never tested. */
     @Test
     void everyFixtureOnDiskIsTested() throws IOException {
@@ -268,6 +331,8 @@ class TaggedFormatsTest {
         listed.addAll(List.of(PROJECTS));
         listed.addAll(List.of(NAVMESHES));
         listed.addAll(List.of(CLIPS));
+        listed.addAll(List.of(PATCHES));
+        listed.addAll(List.of(SAVES));
         try (Stream<Path> files = Files.list(TAGGED)) {
             List<String> onDisk = files.map(p -> p.getFileName().toString())
                     .filter(n -> !n.endsWith(".expected")).sorted().toList();

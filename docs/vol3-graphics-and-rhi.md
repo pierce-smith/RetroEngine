@@ -62,7 +62,11 @@ The Vulkan backend is written for core 1.3, with no legacy fallbacks:
   indices.
 - **`synchronization2`** for every layout transition (`vkCmdPipelineBarrier2`) and **timeline semaphores** for async
   texture uploads.
-- **3-slot ring buffers** (`VulkanRingBuffer`) for dynamic vertex data. They grow on demand.
+- **Three frames in flight**, like Metal. Each frame slot has its own command buffer, fence, bindless set, light UBO
+  and bone palette buffer, so the CPU records the next frame while the GPU draws the last one. Texture table writes
+  reach each slot's set when that slot comes round again.
+- **4-slot ring buffers** (`VulkanRingBuffer`) for dynamic vertex data, one more than the frames in flight because
+  they're written before the frame's fence wait. They grow on demand.
 - **Device-local meshes.** Registered meshes upload through the staging ring (`VulkanUploadRing.uploadBuffer`) into
   device-local memory, so discrete GPUs read vertices from VRAM. Disposal waits for the upload to finish.
 - **Pooled GPU memory** (`VulkanMemoryAllocator`, in-house rather than VMA). Drivers cap live `VkDeviceMemory`
@@ -133,11 +137,17 @@ The backends call it the "4-phase pipeline." Counting every distinct render targ
 ### 2.0 Textures and Ground Shadows
 
 **Mipmaps.** `MipChain` builds every level on the CPU when a texture is registered, and both backends upload that same
-data, so filtering matches. Its box filter weights color by alpha, so cutouts don't pick up dark fringes. The chain is
-built at load time, not cook time. Only the material samplers use mips; UI sampling stays on the full-size level.
+data, so filtering matches. Each level is a 4x4 tent filter of the one above (a 2x2 box kept a one-texel checker at
+full contrast just above gray, and that beat into moiré near the horizon). The filter weights color by alpha, so
+cutouts don't pick up dark fringes. The chain is built at load time, not cook time. Only the material samplers use
+mips; UI sampling stays on the full-size level.
 
-**Filtering.** Scene materials default to nearest-neighbor, for both texels and mip selection, so low-res art stays
-blocky. UI text and post-processing keep linear filtering through their own sampler (`u_ScreenSampler` on Vulkan).
+**Filtering.** Magnified scene textures default to nearest-neighbor, so low-res art stays blocky up close. Shrunk
+textures always blend within and between mips. The material shaders pick the mip themselves (`sampleMaterial` in
+`blinn_phong.metal` and `blinn_phong.frag`, same math on both backends): the larger of the two screen-axis
+footprints, plus up to one extra level that ramps in as texels shrink below a pixel. Before 1.0rc, nearest
+minification and the hardware's own mip choice made far floors crawl, and Metal and MoltenVK picked different levels.
+UI text and post-processing keep linear filtering through their own sampler (`u_ScreenSampler` on Vulkan).
 
 **Ground shadow blobs.** `GroundHeightIndex` indexes every visible mesh once per frame in a hashed grid, so finding the
 surface under a draw only looks at its neighbors. Objects wider than two grid cells, such as floors, go in a short list
@@ -196,11 +206,19 @@ work the same way in both modes, and unlit meshes and particles look identical. 
 | Static   | 22 floats / 88 B  | `blinn_phong` |
 | Skinned  | 30 floats / 120 B | `blinn_phong_skinned` |
 
-Bone palettes are **64 column-major `mat4`s** per skinned entity, packed into one `std430` storage buffer
-(binding 3), for up to 64 skinned entities per frame. A 30-float mesh is **never** drawn with the 22-float pipeline,
-because that would misread the vertex stride and draw garbage.
+Bone palettes are **128 column-major `mat4`s** per skinned entity (8 KB), packed into a `std430` storage buffer at
+binding 3, one buffer per frame in flight. Only the bones a skeleton actually has are uploaded.
 
-If a skinned draw has no palette (an unanimated rig) or there's no palette slot free (more than 64 skinned entities
+**The palette buffers grow.** They start at 256 palettes and double when a frame needs more, up to 2,048
+(`SkinningLimits`). Vulkan grows a frame slot's buffer after that slot's fence wait and rewrites binding 3 of its own
+set. Metal grows its shared ring once every frame in flight has retired, the same way it grows the per-draw buffers.
+Decals share their character's palette through `PaletteSlots`, so that lookup stays cheap with thousands of
+characters.
+
+A 30-float mesh is **never** drawn with the 22-float pipeline, because that would misread the vertex stride and draw
+garbage.
+
+If a skinned draw has no palette (an unanimated rig) or there's no palette slot free (more than 2,048 skinned entities
 this frame), it is still drawn through the **skinned** pipeline, against an identity-seeded slot, so it renders in
 bind pose. The draw is skipped only if the skinned pipeline or the palette buffer itself is missing.
 

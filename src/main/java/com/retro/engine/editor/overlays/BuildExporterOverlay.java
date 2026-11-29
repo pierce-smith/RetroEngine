@@ -6,6 +6,7 @@ import com.retro.engine.core.ProjectWorkspace;
 import com.retro.engine.editor.EditorTheme;
 import com.retro.engine.editor.EditorWorkspace;
 import com.retro.engine.editor.EditorWorkspace.ModalState;
+import com.retro.engine.editor.MacSigning;
 import com.retro.engine.editor.StandaloneExporter;
 import com.retro.engine.editor.StandaloneExporter.Platform;
 import com.retro.engine.ui.UIGeometryBatch;
@@ -13,6 +14,7 @@ import com.retro.engine.ui.UISoundPlayer;
 import com.retro.engine.ui.UISoundPlayer.UISound;
 
 import java.io.File;
+import java.util.List;
 
 import static org.lwjgl.glfw.GLFW.*;
 
@@ -24,16 +26,16 @@ import static org.lwjgl.glfw.GLFW.*;
 public final class BuildExporterOverlay {
 
     private static final float CARD_X0 = -0.56f, CARD_X1 = 0.56f;
-    private static final float CARD_Y0 = -0.54f, CARD_Y1 = 0.54f;
+    private static final float CARD_Y0 = -0.64f, CARD_Y1 = 0.54f;
 
     private static final float LABEL_X = -0.52f;
     private static final float WELL_X0 = -0.22f, WELL_X1 = 0.30f;
     private static final float BTN_X0 = 0.32f, BTN_X1 = 0.52f;
     private static final float ROW_H = 0.072f;
 
-    private static final float PATH_Y = 0.34f, NAME_Y = 0.22f, ICON_Y = 0.10f, PLATFORM_Y = -0.02f, SCENE_Y = -0.14f, HAPTICS_Y = -0.26f;
-    private static final float PROGRESS_Y = -0.37f;
-    private static final float ACTION_Y0 = -0.50f, ACTION_Y1 = -0.42f;
+    private static final float PATH_Y = 0.34f, NAME_Y = 0.22f, ICON_Y = 0.10f, PLATFORM_Y = -0.02f, SCENE_Y = -0.14f, HAPTICS_Y = -0.26f, SIGN_Y = -0.38f;
+    private static final float PROGRESS_Y = -0.48f;
+    private static final float ACTION_Y0 = -0.60f, ACTION_Y1 = -0.52f;
     private static final float CANCEL_X0 = 0.04f, CANCEL_X1 = 0.26f;
     private static final float EXPORT_X0 = 0.29f, EXPORT_X1 = 0.52f;
     private static final float PACKAGE_X0 = -0.52f, PACKAGE_X1 = -0.18f;
@@ -56,6 +58,11 @@ public final class BuildExporterOverlay {
     // Defaults to what the project appears to use; SDL adds a few MB per platform
     private static boolean includeHaptics = true;
     private static boolean hapticsDetected = true;
+    // macOS signing: "Developer ID Application" certificates found in the keychain. Option 0 is ad-hoc; for identity i,
+    // option 2i+1 signs and 2i+2 signs and notarizes
+    private static List<String> macIdentities = List.of();
+    private static boolean macIdentitiesLoaded = false;
+    private static int signOption = 0;
 
     private static volatile boolean running = false;
     private static volatile float progress = 0.0f;
@@ -84,6 +91,11 @@ public final class BuildExporterOverlay {
             if (startupScene.isEmpty() || !new File(project, startupScene).isFile()) {
                 String active = projectRelative(project, workspace.getSceneManager().getActiveScenePath());
                 startupScene = (active != null) ? active : "";
+            }
+            if (!macIdentitiesLoaded && Platform.host() == Platform.MACOS) {
+                macIdentities = MacSigning.findDeveloperIdIdentities();
+                macIdentitiesLoaded = true;
+                if (signOption > macIdentities.size() * 2) signOption = 0;
             }
             hapticsDetected = StandaloneExporter.projectUsesHaptics(project);
             includeHaptics = hapticsDetected;
@@ -130,6 +142,8 @@ public final class BuildExporterOverlay {
         UIGeometryBatch.addTruncatedText(buffer, hapticsHint, WELL_X0, HAPTICS_Y - ROW_H * 0.5f - 0.012f, BTN_X1, 0.62f,
             includeHaptics || !hapticsDetected ? EditorTheme.TEXT_MUTED : EditorTheme.YELLOW, 1.0f);
 
+        renderSignRow(buffer);
+
         rowLabel(buffer, "TARGET PLATFORM", PLATFORM_Y);
         for (int i = 0; i < PLATFORMS.length; i++) {
             float x0 = platformX0(i), x1 = platformX1(i);
@@ -169,6 +183,41 @@ public final class BuildExporterOverlay {
         centeredTextIn(buffer, "PACKAGE .RMOD...", PACKAGE_X0, PACKAGE_X1, (ACTION_Y0 + ACTION_Y1) * 0.5f, 0.8f, actionText);
         UIGeometryBatch.addRoundedQuad(buffer, EXPORT_X0, ACTION_Y0, EXPORT_X1, ACTION_Y1, EditorTheme.RADIUS_SMALL, EditorTheme.ACCENT, running ? 0.45f : 1.0f);
         centeredTextIn(buffer, running ? "EXPORTING..." : "EXPORT BUILD", EXPORT_X0, EXPORT_X1, (ACTION_Y0 + ACTION_Y1) * 0.5f, 0.9f, actionText);
+    }
+
+    /** Selected identity, or null for ad-hoc (also for non-macOS targets). */
+    static String signIdentity() {
+        if (platform != Platform.MACOS || signOption == 0 || macIdentities.isEmpty()) return null;
+        return macIdentities.get(Math.min((signOption - 1) / 2, macIdentities.size() - 1));
+    }
+
+    static boolean notarize() {
+        return signIdentity() != null && signOption % 2 == 0;
+    }
+
+    private static void renderSignRow(UIGeometryBatch.Buffer buffer) {
+        String value, hint;
+        int hintColor = EditorTheme.TEXT_MUTED;
+        if (platform != Platform.MACOS) {
+            value = "NOT USED FOR " + platform.label;
+            hint = "SIGNING APPLIES TO MACOS EXPORTS";
+        } else if (signIdentity() == null) {
+            value = "AD-HOC (UNSIGNED FOR DISTRIBUTION)";
+            hint = macIdentities.isEmpty()
+                ? "NO DEVELOPER ID CERTIFICATE IN KEYCHAIN: OTHER MACS MUST RIGHT-CLICK > OPEN"
+                : "OTHER MACS MUST RIGHT-CLICK > OPEN; CHANGE TO SIGN WITH YOUR DEVELOPER ID";
+            hintColor = EditorTheme.YELLOW;
+        } else if (!notarize()) {
+            value = "SIGN: " + signIdentity().replace("Developer ID Application: ", "").toUpperCase();
+            hint = "SIGNED, NOT NOTARIZED: MACOS STILL WARNS ON FIRST OPEN";
+            hintColor = EditorTheme.YELLOW;
+        } else {
+            value = "SIGN + NOTARIZE: " + signIdentity().replace("Developer ID Application: ", "").toUpperCase();
+            hint = "NEEDS NOTARYTOOL PROFILE \"" + MacSigning.DEFAULT_NOTARY_PROFILE + "\" (ONE-TIME SETUP, SEE DEPLOYMENT DOCS)";
+        }
+        boolean canChange = platform == Platform.MACOS && !macIdentities.isEmpty();
+        fieldRow(buffer, "MAC SIGNING", SIGN_Y, value, canChange ? "CHANGE" : "-");
+        UIGeometryBatch.addTruncatedText(buffer, hint, WELL_X0, SIGN_Y - ROW_H * 0.5f - 0.012f, BTN_X1, 0.62f, hintColor, 1.0f);
     }
 
     private static void fieldRow(UIGeometryBatch.Buffer buffer, String label, float midY, String value, String button) {
@@ -259,6 +308,11 @@ public final class BuildExporterOverlay {
         } else if (inRow(ndcX, ndcY, HAPTICS_Y)) {
             UISoundPlayer.play(UISound.CLICK);
             includeHaptics = !includeHaptics;
+        } else if (inRow(ndcX, ndcY, SIGN_Y)) {
+            if (platform == Platform.MACOS && !macIdentities.isEmpty()) {
+                UISoundPlayer.play(UISound.CLICK);
+                signOption = (signOption + 1) % (macIdentities.size() * 2 + 1);
+            }
         } else if (inRect(ndcX, ndcY, EXPORT_X0, ACTION_Y0, EXPORT_X1, ACTION_Y1)) {
             startExport(workspace, project);
         } else if (inRect(ndcX, ndcY, PACKAGE_X0, ACTION_Y0, PACKAGE_X1, ACTION_Y1)) {
@@ -373,7 +427,7 @@ public final class BuildExporterOverlay {
     private static void launchExport(File project, Platform platform, File targetJdk) {
         UISoundPlayer.play(UISound.SPAWN);
         StandaloneExporter.Request request = new StandaloneExporter.Request(project, exportDir, gameName, platform, startupScene,
-            targetJdk, includeHaptics, iconFile);
+            targetJdk, includeHaptics, iconFile, signIdentity(), notarize() ? MacSigning.DEFAULT_NOTARY_PROFILE : null);
         running = true;
         setStatus("STARTING EXPORT", false, 0.01f);
         Thread worker = new Thread(() -> {

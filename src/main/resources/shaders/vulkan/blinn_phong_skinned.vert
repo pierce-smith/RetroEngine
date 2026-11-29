@@ -67,9 +67,9 @@ layout(push_constant) uniform MeshPushConstants {
     ivec4 texIndices2; // x = emissive slot, y = bone palette slot, z = camera view (0 = editor, 1 = camera preview), w = pick ID, or decal growth bits
 } u_PushConstants;
 
-// Every skinned entity's 64-bone palette packed back to back; the push constant slot selects this draw's palette,
-// so the descriptor set never needs rebinding (or a dynamic offset) between draws.
-const uint BONES_PER_PALETTE = 64u;
+// Every skinned entity's palette packed back to back; the push constant slot selects this draw's palette, so the
+// descriptor set never needs rebinding (or a dynamic offset) between draws. Keep in step with AnimatorComponent.MAX_BONES
+const uint BONES_PER_PALETTE = 128u;
 layout(std430, set = 0, binding = 3) readonly buffer BonePalette {
     mat4 u_Bones[];
 };

@@ -3,10 +3,11 @@
 #
 #   src/test/fixturegen/freeze-formats.sh beta5
 #
-# Builds <tag> in a throwaway worktree, runs FixtureGen (scene, prefab, project) and, for tags from beta3 on,
-# ExtrasGen (navmesh, .ranim) against it, and leaves the files in build/fixturegen/<tag>/. Copy them into
-# src/test/resources/formats/tagged/ named <kind>-v<format version>-<tag>, add them to the lists in
-# TaggedFormatsTest, and never regenerate a fixture that is already checked in.
+# Builds <tag> in a throwaway worktree and runs FixtureGen (scene, prefab, project) against it. Tags from beta3 on
+# also get ExtrasGen (navmesh, .ranim), and tags from beta5 on get SaveGen (.rsave) and PatchGen (.rpatch). The files
+# land in build/fixturegen/<tag>/. Copy them into src/test/resources/formats/tagged/ named
+# <kind>-v<format version>-<tag>, add them to the lists in TaggedFormatsTest (saves also go in TaggedSaveFormatsTest),
+# and never regenerate a fixture that is already checked in.
 set -euo pipefail
 
 tag="${1:?usage: freeze-formats.sh <release tag>}"
@@ -44,5 +45,10 @@ png="$repo/src/main/resources/templates/infinite_driver/Textures/Crate.png"
 if [ -d "$work/src/src/main/java/com/retro/engine/navigation" ]; then
     "$java_home/bin/javac" -d "$work/bin" -cp "$cp" "$repo/src/test/fixturegen/ExtrasGen.java"
     (cd "$out" && "$java_home/bin/java" -cp "$work/bin:$cp" ExtrasGen "$out" "$tag")
+fi
+if [ -d "$work/src/src/main/java/com/retro/engine/save" ]; then
+    "$java_home/bin/javac" -d "$work/bin" -cp "$cp" "$repo/src/test/fixturegen/SaveGen.java" "$repo/src/test/fixturegen/PatchGen.java"
+    (cd "$out" && "$java_home/bin/java" -cp "$work/bin:$cp" com.retro.engine.save.SaveGen "$out" "$tag")
+    (cd "$out" && "$java_home/bin/java" -cp "$work/bin:$cp" com.retro.engine.modding.PatchGen "$out" "$tag")
 fi
 echo "Fixtures for $tag are in $out"

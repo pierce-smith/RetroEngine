@@ -1,5 +1,7 @@
 package com.retro.engine.graphics.metal;
 
+import com.retro.engine.graphics.NativeFloats;
+
 import com.retro.engine.graphics.DirectionalShadowFrustum;
 import com.retro.engine.graphics.RenderCommand;
 import com.retro.engine.graphics.RenderEnvironment;
@@ -166,7 +168,7 @@ public class MetalPassEncoder {
         this.pickTexelY = texelY;
     }
 
-    private final float[][][] slotPalettes = new float[MetalUniformStream.MAX_SKINNED_ENTITIES_PER_FRAME][][];
+    private final com.retro.engine.graphics.PaletteSlots paletteSlots = new com.retro.engine.graphics.PaletteSlots();
 
     // Particle batches for the main scene pass (arrays owned by MetalBackend, rewritten only between frames)
     private int particleBatchCount = 0;
@@ -313,9 +315,9 @@ public class MetalPassEncoder {
         if (gridBuffer != 0L) {
             int slot = 0;
             long gridAddr = pBufferContents + currentSlotOffset;
-            MemoryUtil.memFloatBuffer(gridAddr + MetalUniformStream.OFFSET_MVP, 16).put(viewProj);
+            NativeFloats.putMatrix(gridAddr + MetalUniformStream.OFFSET_MVP, viewProj);
             float[] identityModel = streamer.createModelMatrix(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
-            MemoryUtil.memFloatBuffer(gridAddr + MetalUniformStream.OFFSET_MODEL, 16).put(identityModel);
+            NativeFloats.putMatrix(gridAddr + MetalUniformStream.OFFSET_MODEL, identityModel);
 
             MemoryUtil.memPutInt(gridAddr + MetalUniformStream.OFFSET_MATERIAL_MASK, 0);
             MemoryUtil.memPutInt(gridAddr + MetalUniformStream.OFFSET_IS_UNLIT, 1);
@@ -354,11 +356,9 @@ public class MetalPassEncoder {
 
                 long baseAddr = pBufferContents + currentSlotOffset + MetalUniformStream.UNIFORM_STRIDE * slot;
 
-                FloatBuffer fbMVP = MemoryUtil.memFloatBuffer(baseAddr, 16);
-                fbMVP.clear(); fbMVP.put(mvpModel);
+                NativeFloats.putMatrix(baseAddr, mvpModel);
 
-                FloatBuffer fbModel = MemoryUtil.memFloatBuffer(baseAddr + 64L, 16);
-                fbModel.clear(); fbModel.put(modelMat);
+                NativeFloats.putMatrix(baseAddr + 64L, modelMat);
 
                 streamer.writeDrawLights(baseAddr, lights);
                 streamer.writeDrawEnvironment(baseAddr, lights.environment());
@@ -424,11 +424,9 @@ public class MetalPassEncoder {
                 float[] modelMat = streamer.getModelMatrix();
 
                 long baseAddr = pBufferContents + currentSlotOffset + MetalUniformStream.UNIFORM_STRIDE * slot;
-                FloatBuffer fbMVP = MemoryUtil.memFloatBuffer(baseAddr, 16);
-                fbMVP.clear(); fbMVP.put(mvpShadow);
+                NativeFloats.putMatrix(baseAddr, mvpShadow);
 
-                FloatBuffer fbModel = MemoryUtil.memFloatBuffer(baseAddr + 64L, 16);
-                fbModel.clear(); fbModel.put(modelMat);
+                NativeFloats.putMatrix(baseAddr + 64L, modelMat);
 
                 MemoryUtil.memPutFloat(baseAddr + 212L, heightFade);
                 // Blobs fade with distance fog, so their slots need the fog parameters too
@@ -458,8 +456,8 @@ public class MetalPassEncoder {
             for (int b = 0; b < particleBatchCount; b++) {
                 int slot = streamer.slotBaseParticles() + b;
                 long baseAddr = pBufferContents + currentSlotOffset + MetalUniformStream.UNIFORM_STRIDE * slot;
-                MemoryUtil.memFloatBuffer(baseAddr + MetalUniformStream.OFFSET_MVP, 16).put(viewProj);
-                MemoryUtil.memFloatBuffer(baseAddr + MetalUniformStream.OFFSET_MODEL, 16).put(identityModel);
+                NativeFloats.putMatrix(baseAddr + MetalUniformStream.OFFSET_MVP, viewProj);
+                NativeFloats.putMatrix(baseAddr + MetalUniformStream.OFFSET_MODEL, identityModel);
                 streamer.writeDrawEnvironment(baseAddr, lights.environment());
                 MemoryUtil.memPutInt(baseAddr + MetalUniformStream.OFFSET_MATERIAL_MASK,
                         particleResourceIds[b] != 0L ? MetalUniformStream.MATERIAL_ALBEDO : 0);
@@ -518,8 +516,8 @@ public class MetalPassEncoder {
 
                 long baseAddr = pBufferContents + currentSlotOffset + MetalUniformStream.UNIFORM_STRIDE * slot;
                 float[] mvp = streamer.createMVPFromViewProj(editorViewProj, item.px, item.py, item.pz, item.rx, item.ry, item.rz, item.sx, item.sy, item.sz);
-                MemoryUtil.memFloatBuffer(baseAddr + MetalUniformStream.OFFSET_MVP, 16).put(mvp);
-                MemoryUtil.memFloatBuffer(baseAddr + MetalUniformStream.OFFSET_MODEL, 16).put(streamer.getModelMatrix());
+                NativeFloats.putMatrix(baseAddr + MetalUniformStream.OFFSET_MVP, mvp);
+                NativeFloats.putMatrix(baseAddr + MetalUniformStream.OFFSET_MODEL, streamer.getModelMatrix());
                 // Only the albedo alpha cutout runs in the pick pass
                 MemoryUtil.memPutInt(baseAddr + MetalUniformStream.OFFSET_MATERIAL_MASK, draws.materialMask[i] & MetalUniformStream.MATERIAL_ALBEDO);
                 MemoryUtil.memPutInt(baseAddr + MetalUniformStream.OFFSET_IS_UNLIT, 0);
@@ -720,25 +718,27 @@ public class MetalPassEncoder {
      */
     private void assignSkinningSlots(MetalUniformStream streamer, long pBoneContents, int count) {
         int skinnedIndex = 0;
+        int capacity = streamer.getPaletteCapacity();
+        paletteSlots.clear();
         for (int i = 0; i < count; i++) {
-            float[][] palette = commands[draws.commandIndex[i]].bonePalette;
+            RenderCommand cmd = commands[draws.commandIndex[i]];
+            float[][] palette = cmd.bonePalette;
             draws.skinnedSlot[i] = -1;
             if (draws.floatStride[i] < 30 || palette == null || pBoneContents == 0L) continue;
 
             // Decals on a character share its palette, so a bloodied rig still costs one slot
-            int shared = -1;
-            for (int s = 0; s < skinnedIndex && shared < 0; s++) {
-                if (slotPalettes[s] == palette) shared = s;
-            }
+            int shared = paletteSlots.get(palette);
             if (shared >= 0) {
                 draws.skinnedSlot[i] = shared;
-            } else if (skinnedIndex < MetalUniformStream.MAX_SKINNED_ENTITIES_PER_FRAME) {
-                streamer.writeBonePalette(pBoneContents, skinnedIndex, palette);
-                slotPalettes[skinnedIndex] = palette;
+            } else if (skinnedIndex < capacity) {
+                streamer.writeBonePalette(pBoneContents, skinnedIndex, palette, cmd.bonePaletteCount);
+                paletteSlots.put(palette, skinnedIndex);
                 draws.skinnedSlot[i] = skinnedIndex++;
+            } else {
+                com.retro.engine.graphics.SkinningLimits.warnOverCapacity();
             }
         }
-        java.util.Arrays.fill(slotPalettes, 0, skinnedIndex, null);
+        paletteSlots.clear();
     }
 
     /**
@@ -778,8 +778,8 @@ public class MetalPassEncoder {
 
                 long baseAddr = pBufferContents + currentSlotOffset + MetalUniformStream.UNIFORM_STRIDE * slot;
                 float[] lightMvp = streamer.createLightSpaceMVPMatrix(item.px, item.py, item.pz, item.rx, item.ry, item.rz, item.sx, item.sy, item.sz);
-                MemoryUtil.memFloatBuffer(baseAddr + MetalUniformStream.OFFSET_MVP, 16).put(lightMvp);
-                MemoryUtil.memFloatBuffer(baseAddr + MetalUniformStream.OFFSET_MODEL, 16).put(streamer.getModelMatrix());
+                NativeFloats.putMatrix(baseAddr + MetalUniformStream.OFFSET_MVP, lightMvp);
+                NativeFloats.putMatrix(baseAddr + MetalUniformStream.OFFSET_MODEL, streamer.getModelMatrix());
                 streamer.writeLightSpaceMatrix(baseAddr);
                 // Only the albedo alpha cutout runs in the depth pass
                 MemoryUtil.memPutInt(baseAddr + MetalUniformStream.OFFSET_MATERIAL_MASK, draws.materialMask[i] & MetalUniformStream.MATERIAL_ALBEDO);

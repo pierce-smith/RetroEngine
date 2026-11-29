@@ -175,7 +175,7 @@ public final class DecalBuilder {
                     for (int k = 0; k < 4; k++) {
                         float w = v[at + 26 + k] / total;
                         if (w == 0.0f) continue;
-                        int bone = Math.min(Float.floatToRawIntBits(v[at + 22 + k]), 63);
+                        int bone = Math.min(Float.floatToRawIntBits(v[at + 22 + k]), SkinningLimits.MAX_BONES - 1);
                         if (bone < 0 || bone >= palette.length || palette[bone] == null) continue;
                         float[] m = palette[bone];
                         sx += w * (m[0] * px + m[4] * py + m[8] * pz + m[12]);

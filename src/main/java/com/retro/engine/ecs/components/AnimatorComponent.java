@@ -42,7 +42,13 @@ import java.util.Map;
 @PublicApi
 public class AnimatorComponent extends Component {
 
-    public static final int MAX_BONES = 64;
+    /**
+     * Bones per skeleton that can deform a mesh (the GPU palette size). Only bones carrying vertex weights count against
+     * it in practice: the importer sorts unweighted ones (end markers, eyes) last. Leaves room for rigs with weighted
+     * twist, face or extra finger bones. Bones past it still animate their children, but their own vertex weights are
+     * dropped on import.
+     */
+    public static final int MAX_BONES = 128;
 
     /** Default name of {@link #recordedPose} (and of the controller state that plays it) until one is given. */
     public static final String RECORDED_CLIP_NAME = "Recorded Pose";

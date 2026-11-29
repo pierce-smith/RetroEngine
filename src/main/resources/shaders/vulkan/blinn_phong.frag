@@ -83,10 +83,22 @@ vec3 linearToSrgb(vec3 c) {
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
 
-// Returns the fallback for absent channels; the branch is uniform across the draw, so implicit LOD stays valid
+// Material textures pick their mip here, with the same math as blinn_phong.metal (which has the reason), so both
+// backends choose the same level. Magnified texels (level below 0) stay hard squares
+const float MINIFY_SOFTEN = 1.0;
+
+vec4 sampleMaterial(int slot, vec2 uv) {
+    vec2 size = vec2(textureSize(sampler2D(u_Textures[slot], u_MaterialSampler), 0));
+    vec2 dx = dFdx(uv * size), dy = dFdy(uv * size);
+    float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
+    lod += MINIFY_SOFTEN * clamp(lod, 0.0, 1.0);
+    return textureLod(sampler2D(u_Textures[slot], u_MaterialSampler), uv, lod);
+}
+
+// Returns the fallback for absent channels; the branch is uniform across the draw, so the derivatives stay valid
 vec4 sampleChannel(int slot, vec2 uv, vec4 fallback) {
     if (slot < 0) return fallback;
-    return texture(sampler2D(u_Textures[slot], u_MaterialSampler), uv);
+    return sampleMaterial(slot, uv);
 }
 
 // 3x3 PCF over the directional shadow map: 1.0 = fully lit, 0.0 = fully shadowed.
@@ -136,7 +148,7 @@ vec3 computeShadingNormal(vec3 N) {
     float handedness = (dot(cross(N, T), vBitangent) < 0.0) ? -1.0 : 1.0;
     vec3 B = cross(N, T) * handedness;
 
-    vec3 tangentNormal = texture(sampler2D(u_Textures[normalIdx], u_MaterialSampler), vTexCoord).xyz * 2.0 - 1.0;
+    vec3 tangentNormal = sampleMaterial(normalIdx, vTexCoord).xyz * 2.0 - 1.0;
     tangentNormal.xy *= u_PushConstants.surface.z;
     return normalize(mat3(T, B, N) * tangentNormal);
 }

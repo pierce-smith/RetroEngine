@@ -26,9 +26,10 @@ public class GizmoRenderer {
     public static final int PICK_ID_AXIS_Z = 0xFFFE0003;
     public static final int PICK_ID_CENTER = 0xFFFE0004;
 
-    // Skeleton joint pick IDs: PICK_OVERLAY_ID_BASE | BONE_PICK_FLAG | slot << 6 | bone index (AnimatorComponent.MAX_BONES = 64)
+    // Skeleton joint pick IDs: PICK_OVERLAY_ID_BASE | BONE_PICK_FLAG | slot << shift | bone index. The shift follows
+    // AnimatorComponent.MAX_BONES: 7 bits for 128 bones, which leaves room for 256 skeletons
     public static final int BONE_PICK_FLAG = 0x8000;
-    public static final int BONE_PICK_SLOT_SHIFT = 6;
+    public static final int BONE_PICK_SLOT_SHIFT = Integer.numberOfTrailingZeros(AnimatorComponent.MAX_BONES);
     public static final int BONE_PICK_INDEX_MASK = (1 << BONE_PICK_SLOT_SHIFT) - 1;
     public static final int BONE_PICK_MAX_SLOTS = BONE_PICK_FLAG >> BONE_PICK_SLOT_SHIFT;
 

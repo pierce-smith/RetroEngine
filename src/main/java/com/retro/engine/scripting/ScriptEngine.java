@@ -64,6 +64,7 @@ public class ScriptEngine {
      */
     public static void clearCache() {
         compiledClassCache.clear();
+        ScriptPrecompiler.clear();
         failedScriptCache.clear();
         if (scriptClassLoader != null) {
             try {
@@ -677,6 +678,14 @@ public class ScriptEngine {
         return null;
     }
 
+    /** Starts compiling the project's scripts in the background (games and --headless). See {@link ScriptPrecompiler}. */
+    public static void precompileProjectScripts() {
+        // Off for timing loads without it, or for diagnosing compile problems
+        if (Boolean.getBoolean("retro.noPrecompile")) return;
+        String root = getProjectAssetsRoot();
+        if (root != null) ScriptPrecompiler.start(new File(root), scriptParentLoader());
+    }
+
     /** Active mod class loader chain, falling back to the engine's own class loader. */
     private static ClassLoader scriptParentLoader() {
         ClassLoader l = com.retro.engine.modding.ModLoader.scriptParentClassLoader();
@@ -688,7 +697,7 @@ public class ScriptEngine {
         try {
             // Parent: the mod class loader chain while mods are loaded (so scripts can use mod components), else the
             // engine's own loader
-            ScriptCompiler.ScriptClassLoader cl = ScriptCompiler.compile(scriptFile, scriptParentLoader());
+            ScriptCompiler.ScriptClassLoader cl = ScriptPrecompiler.compile(scriptFile, scriptParentLoader(), true);
             for (String c : candidateNames(declaredPackage, className)) {
                 if (!cl.classNames().contains(c)) continue;
                 Class<?> compiledClass = cl.loadClass(c);

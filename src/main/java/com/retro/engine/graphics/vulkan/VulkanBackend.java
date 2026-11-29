@@ -26,7 +26,7 @@ import static org.lwjgl.vulkan.VK13.*;
 /**
  * Modular Vulkan 1.3 IRenderBackend implementation. Integrates MoltenVK on macOS and the native driver elsewhere
  * dynamic buffer alignment rules, zero-allocation frame loops, and orchestrates
- * the 4-Phase rendering pipeline with 3-slot ring buffers, a bindless multi-channel material table,
+ * the 4-Phase rendering pipeline with three frames in flight, a bindless multi-channel material table,
  * synchronization2 frame submission and asynchronous timeline-semaphore texture uploads.
  */
 public class VulkanBackend implements IRenderBackend {
@@ -52,17 +52,24 @@ public class VulkanBackend implements IRenderBackend {
     private float cameraPreviewX, cameraPreviewY, cameraPreviewZ;
     private final VulkanQueueSubmitter queueSubmitter = new VulkanQueueSubmitter();
 
-    // Color-ID picking: R8G8B8A8_UINT target matching the scene target, plus a persistently mapped 4-byte readback buffer.
-    // One frame is in flight, so the texel copied by frame N is read right after beginFrame N+1 waits on its fence.
+    // Color-ID picking: R8G8B8A8_UINT target matching the scene target, plus a persistently mapped 4-byte readback
+    // buffer per frame slot. A frame's texel is read back the next time its slot's fence is waited on
+    private static final int FRAMES = VulkanQueueSubmitter.FRAMES_IN_FLIGHT;
     private final VulkanTargetPass pickTarget = new VulkanTargetPass(VulkanPipeline.PICK_ID_FORMAT);
-    private long pickReadbackBuffer = 0L;
-    private long pickReadbackMemory = 0L;
-    private long pickReadbackMapped = 0L;
+    private final long[] pickReadbackBuffer = new long[FRAMES];
+    private final long[] pickReadbackMemory = new long[FRAMES];
+    private final long[] pickReadbackMapped = new long[FRAMES];
     private float pickProbeU = -1.0f, pickProbeV = -1.0f;
-    // Texel the in-flight frame copies (-1 = no pick pass recorded) and the newest completed readback
-    private int pendingPickX = -1, pendingPickY = -1, pendingPickW, pendingPickH;
+    // Texel each in-flight frame copies (-1 = no pick pass recorded) and the newest completed readback
+    private final int[] pendingPickX = filled(-1), pendingPickY = filled(-1), pendingPickW = new int[FRAMES], pendingPickH = new int[FRAMES];
     private int lastPickX = -1, lastPickY = -1, lastPickW, lastPickH;
     private int lastPickId = PICK_UNAVAILABLE;
+
+    private static int[] filled(int value) {
+        int[] a = new int[FRAMES];
+        java.util.Arrays.fill(a, value);
+        return a;
+    }
 
     private int activeImageIndex = 0;
     private long minUniformAlignment = 16L;
@@ -148,7 +155,7 @@ public class VulkanBackend implements IRenderBackend {
     /**
      * Shader hot reload. Edited GLSL is recompiled to SPIR-V in the background (the resulting .spv write arrives here as
      * its own change); changed .spv files rebuild every VkPipeline against the existing layouts. Runs on the render thread
-     * between frames: waiting on the in-flight fence retires the only frame that can still use the old pipelines.
+     * between frames: waiting on every frame slot's fence retires all frames that can still use the old pipelines.
      */
     @Override
     public void reloadShaders(List<String> changedShaderFiles) {
@@ -164,7 +171,7 @@ public class VulkanBackend implements IRenderBackend {
         VkDevice device = deviceManager.getDevice();
         if (!spirvChanged || device == null) return;
 
-        if (!deviceManager.waitForFence(queueSubmitter.getInFlightFence(), "the frame before a shader reload")) {
+        if (!queueSubmitter.waitAllFrames(deviceManager, "its frames before a shader reload")) {
             deviceManager.throwIfLost();
             return;
         }
@@ -183,14 +190,15 @@ public class VulkanBackend implements IRenderBackend {
         if (com.retro.engine.graphics.GpuDebug.simulatedLossDue()) deviceManager.markLost("simulated by --simulate-gpu-loss");
         deviceManager.throwIfLost();
 
-        // The previous frame's command buffer, descriptor sets, light UBO and bone palettes are only safe to touch
-        // once its fence signals. A fence that never signals means a hung GPU, not a slow one.
-        if (!deviceManager.waitForFence(queueSubmitter.getInFlightFence(), "the previous frame")) {
+        // This slot's command buffer, set, light UBO, palettes and pick readback were last used three frames ago, so
+        // wait for that frame before touching them. A fence that never signals means a hung GPU, not a slow one.
+        int slot = queueSubmitter.advanceFrameSlot();
+        if (!deviceManager.waitForFence(queueSubmitter.getInFlightFence(), "frame " + slot + " of " + FRAMES + " in flight")) {
             deviceManager.throwIfLost();
             activeImageIndex = -1;
             return;
         }
-        harvestPickReadback();
+        harvestPickReadback(slot);
 
         // A resize/maximize event, or OUT_OF_DATE/SUBOPTIMAL from the previous acquire or present, invalidated the
         // swapchain: rebuild it at the new surface extent before acquiring. A minimized (zero-area) window skips the frame.
@@ -216,9 +224,9 @@ public class VulkanBackend implements IRenderBackend {
 
         vkResetFences(device, queueSubmitter.getInFlightFence());
 
-        // The GPU is idle with respect to this backend's set and buffers: retire deferred resources and apply queued
-        // bindless texture table writes before anything is recorded against them
-        gpuCache.beginFrame(deviceManager);
+        // This slot's last frame has retired, so its set and buffers are free: retire deferred resources and apply
+        // queued bindless texture table writes before anything is recorded against them
+        gpuCache.beginFrame(deviceManager, slot);
 
         // View/projection feed the light UBO (binding 0), so they must be ready before it is written
         computeViewMatrix();
@@ -240,7 +248,7 @@ public class VulkanBackend implements IRenderBackend {
         // Material slots and bone palettes are resolved here; recording only pushes constants
         gpuCache.prepareScene(deviceManager, submittedQueue, drawBuffers);
 
-        armPickPass();
+        armPickPass(slot);
 
         VkCommandBuffer cmd = queueSubmitter.getCommandBuffer();
         vkResetCommandBuffer(cmd, 0);
@@ -280,28 +288,41 @@ public class VulkanBackend implements IRenderBackend {
     }
 
     private void initPickReadback() {
-        long[] handles = VulkanGpuCache.allocateHostVisibleBuffer(deviceManager, Integer.BYTES, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-        if (handles == null) {
-            System.err.println("[VulkanBackend] WARNING: Color-ID pick readback buffer unavailable; GPU picking disabled.");
-            return;
+        for (int i = 0; i < FRAMES; i++) {
+            long[] handles = VulkanGpuCache.allocateHostVisibleBuffer(deviceManager, Integer.BYTES, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            if (handles == null) {
+                System.err.println("[VulkanBackend] WARNING: Color-ID pick readback buffer unavailable; GPU picking disabled.");
+                destroyPickReadback(deviceManager.getDevice());
+                return;
+            }
+            pickReadbackMapped[i] = deviceManager.getAllocator().mappedAddress(handles[1]);
+            pickReadbackBuffer[i] = handles[0];
+            pickReadbackMemory[i] = handles[1];
         }
-        pickReadbackMapped = deviceManager.getAllocator().mappedAddress(handles[1]);
-        pickReadbackBuffer = handles[0];
-        pickReadbackMemory = handles[1];
     }
 
-    /** The previous frame's fence has signaled: publish the texel its pick pass copied (host-coherent memory). */
-    private void harvestPickReadback() {
-        if (pendingPickX < 0 || pickReadbackMapped == 0L) return;
-        lastPickId = MemoryUtil.memGetInt(pickReadbackMapped); // little-endian RGBA bytes = the packed ID
-        lastPickX = pendingPickX; lastPickY = pendingPickY;
-        lastPickW = pendingPickW; lastPickH = pendingPickH;
-        pendingPickX = -1;
+    private void destroyPickReadback(VkDevice device) {
+        for (int i = 0; i < FRAMES; i++) {
+            if (device != null && pickReadbackBuffer[i] != 0L) {
+                vkDestroyBuffer(device, pickReadbackBuffer[i], null);
+                deviceManager.getAllocator().free(pickReadbackMemory[i]);
+            }
+            pickReadbackBuffer[i] = pickReadbackMemory[i] = pickReadbackMapped[i] = 0L;
+        }
     }
 
-    /** Arms (or disarms) the pick pass for the frame about to be recorded; the GPU is idle, so resizing is safe here. */
-    private void armPickPass() {
-        boolean armed = pickReadbackBuffer != 0L && pickProbeU >= 0.0f && pickProbeU < 1.0f && pickProbeV >= 0.0f && pickProbeV < 1.0f
+    /** {@code slot}'s fence has signaled: publish the texel its pick pass copied (host-coherent memory). */
+    private void harvestPickReadback(int slot) {
+        if (pendingPickX[slot] < 0 || pickReadbackMapped[slot] == 0L) return;
+        lastPickId = MemoryUtil.memGetInt(pickReadbackMapped[slot]); // little-endian RGBA bytes = the packed ID
+        lastPickX = pendingPickX[slot]; lastPickY = pendingPickY[slot];
+        lastPickW = pendingPickW[slot]; lastPickH = pendingPickH[slot];
+        pendingPickX[slot] = -1;
+    }
+
+    /** Arms (or disarms) the pick pass for the frame about to be recorded in {@code slot}. */
+    private void armPickPass(int slot) {
+        boolean armed = pickReadbackBuffer[slot] != 0L && pickProbeU >= 0.0f && pickProbeU < 1.0f && pickProbeV >= 0.0f && pickProbeV < 1.0f
                 && pipelineManager.getGraphicsPipelinePick() != 0L;
         if (!armed) {
             passEncoder.setPickPass(null, 0L, 0, 0);
@@ -309,11 +330,18 @@ public class VulkanBackend implements IRenderBackend {
         }
         int w = targetPass.getWidth(), h = targetPass.getHeight();
         if (pickTarget.getOffscreenImage() == 0L || pickTarget.getWidth() != w || pickTarget.getHeight() != h) {
+            // The other two frames may still be drawing into the old pick images. Not this slot's: its fence is
+            // already reset and won't signal until this frame is submitted
+            if (!queueSubmitter.waitOtherFrames(deviceManager, "its frames before resizing the pick target")) {
+                deviceManager.throwIfLost();
+                passEncoder.setPickPass(null, 0L, 0, 0);
+                return;
+            }
             pickTarget.initFramebuffer(deviceManager, w, h);
         }
         int x = pickTexel(pickProbeU, w), y = pickTexel(pickProbeV, h);
-        passEncoder.setPickPass(pickTarget, pickReadbackBuffer, x, y);
-        pendingPickX = x; pendingPickY = y; pendingPickW = w; pendingPickH = h;
+        passEncoder.setPickPass(pickTarget, pickReadbackBuffer[slot], x, y);
+        pendingPickX[slot] = x; pendingPickY[slot] = y; pendingPickW[slot] = w; pendingPickH[slot] = h;
     }
 
     private static int pickTexel(float uv, int size) {
@@ -477,11 +505,7 @@ public class VulkanBackend implements IRenderBackend {
         targetPass.cleanup(deviceManager);
         cameraPreviewTarget.cleanup(deviceManager);
         pickTarget.cleanup(deviceManager);
-        if (device != null && pickReadbackBuffer != 0L) {
-            vkDestroyBuffer(device, pickReadbackBuffer, null);
-            deviceManager.getAllocator().free(pickReadbackMemory);
-            pickReadbackBuffer = pickReadbackMemory = pickReadbackMapped = 0L;
-        }
+        destroyPickReadback(device);
         pipelineManager.cleanup(deviceManager);
         gpuCache.cleanup(deviceManager);
         swapchainManager.cleanup(deviceManager);

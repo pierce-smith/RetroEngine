@@ -67,8 +67,13 @@ val hostOs: OperatingSystem = OperatingSystem.current()
 fun engineJvmArgs(moltenVkPath: String): List<String> = buildList {
     add("-Xms256m")
     add("-Xmx2g") // Editor only; exported games take theirs from ProjectSettings.maxHeapMb
+    // Pinned, because the JVM picks the Serial collector on machines with under 2 CPUs or 1792 MB. G1 also kept shorter
+    // worst frames than generational ZGC in the 1,000-mesh benchmark. Exported games use the same flag
+    // (StandaloneExporter.jvmOptions).
+    add("-XX:+UseG1GC")
     add("-Dorg.lwjgl.system.stack.size=128") // Boosts LWJGL thread stack capacity
     add("--enable-native-access=ALL-UNNAMED")
+    add("--sun-misc-unsafe-memory-access=allow") // LWJGL 3.4 still uses it. Without this, every launch logs a warning
     if (hostOs.isMacOsX) {
         add("-XstartOnFirstThread")
         add("-Dorg.lwjgl.vulkan.libname=$moltenVkPath")
@@ -88,7 +93,7 @@ tasks.withType<JavaCompile> {
 // developer's real ~/.retroengine. Timing-sensitive tests are tagged "perf": shared CI machines are too noisy for them.
 tasks.withType<Test>().configureEach {
     maxHeapSize = "512m"
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow")
     systemProperty("java.awt.headless", "true")
     // -PtestRuntime=<java home> runs the headless template tests on that runtime, e.g. the jlinked game runtime
     providers.gradleProperty("testRuntime").orNull?.let { systemProperty("retro.test.runtime", it) }
