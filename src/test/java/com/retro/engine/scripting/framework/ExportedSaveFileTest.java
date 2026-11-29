@@ -25,10 +25,12 @@ class ExportedSaveFileTest {
     @TempDir Path dir;
     private Path dataRoot;
     private String previousHome;
+    private String previousUserData;
 
     @BeforeEach
     void redirectUserFolders() throws IOException {
         dataRoot = Files.createDirectories(dir.resolve("appdata"));
+        previousUserData = System.getProperty(UserFolders.OVERRIDE_PROPERTY);
         System.setProperty(UserFolders.OVERRIDE_PROPERTY, dataRoot.toString());
         previousHome = System.getProperty("user.home");
         System.setProperty("user.home", Files.createDirectories(dir.resolve("home")).toString());
@@ -37,7 +39,8 @@ class ExportedSaveFileTest {
     @AfterEach
     void unbindProject() {
         ScriptEngine.setProjectAssetsRoot(null);
-        System.clearProperty(UserFolders.OVERRIDE_PROPERTY);
+        if (previousUserData == null) System.clearProperty(UserFolders.OVERRIDE_PROPERTY);
+        else System.setProperty(UserFolders.OVERRIDE_PROPERTY, previousUserData);
         System.setProperty("user.home", previousHome);
     }
 

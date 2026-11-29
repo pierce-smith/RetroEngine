@@ -9,7 +9,6 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -114,7 +113,7 @@ public final class ModArchive {
                 zip.closeEntry();
             }
         }
-        Files.move(temp, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        com.retro.engine.core.AtomicFile.replace(temp, target.toPath());
     }
 
     static void deleteRecursively(Path p) throws IOException {

@@ -12,10 +12,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
 import static org.lwjgl.system.MemoryStack.stackPush;
 import static org.lwjgl.vulkan.VK10.*;
@@ -318,11 +316,7 @@ public class VulkanPipeline {
             Path temp = target.resolveSibling(PIPELINE_CACHE_FILE_NAME + ".tmp");
             try {
                 Files.write(temp, bytes);
-                try {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-                }
+                com.retro.engine.core.AtomicFile.replace(temp, target);
                 System.out.println("[VulkanPipeline] Saved VkPipelineCache to " + target.getFileName() + " (" + bytes.length + " bytes).");
             } catch (IOException e) {
                 System.err.println("[VulkanPipeline] Failed to save VkPipelineCache: " + e.getMessage());

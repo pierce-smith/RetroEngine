@@ -451,7 +451,7 @@ public final class StandaloneExporter {
             Files.deleteIfExists(temp);
             throw new IOException("Engine classes not found on the classpath (" + classDirs + "); build the engine first");
         }
-        Files.move(temp, out.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        com.retro.engine.core.AtomicFile.replace(temp, out.toPath());
     }
 
     /**

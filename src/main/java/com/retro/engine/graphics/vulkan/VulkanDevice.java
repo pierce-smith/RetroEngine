@@ -198,30 +198,20 @@ public class VulkanDevice {
             }
             ppExtensions.flip();
 
-            VkPhysicalDeviceVulkan13Features supported13 = VkPhysicalDeviceVulkan13Features.calloc(stack).sType$Default();
-            VkPhysicalDeviceVulkan12Features supported12 = VkPhysicalDeviceVulkan12Features.calloc(stack)
-                    .sType$Default()
-                    .pNext(supported13.address());
-            VkPhysicalDeviceFeatures2 supportedFeatures = VkPhysicalDeviceFeatures2.calloc(stack)
-                    .sType$Default()
-                    .pNext(supported12.address());
-            VK11.vkGetPhysicalDeviceFeatures2(physicalDevice, supportedFeatures);
-            separateDepthStencilLayouts = supported12.separateDepthStencilLayouts();
-
-            // Bindless material table (descriptor indexing), sync2 barriers/submits and the timeline-semaphore upload
-            // ring are hard requirements of the renderer; fail loudly instead of hitting undefined behaviour later.
-            List<String> missing = new ArrayList<>();
-            if (!supported12.runtimeDescriptorArray()) missing.add("runtimeDescriptorArray");
-            if (!supported12.descriptorBindingPartiallyBound()) missing.add("descriptorBindingPartiallyBound");
-            if (!supportedFeatures.features().shaderSampledImageArrayDynamicIndexing()) missing.add("shaderSampledImageArrayDynamicIndexing");
-            if (!supported12.timelineSemaphore()) missing.add("timelineSemaphore");
-            if (!supported13.synchronization2()) missing.add("synchronization2");
-            if (!supported13.dynamicRendering()) missing.add("dynamicRendering");
+            // Fail loudly here instead of hitting undefined behaviour later
+            List<String> missing = missingRequiredFeatures(stack, physicalDevice);
             if (!missing.isEmpty()) {
                 System.err.println("[VulkanDevice] ERROR: GPU lacks required Vulkan features: " + String.join(", ", missing)
                         + (Platform.get() == Platform.MACOSX ? " (MoltenVK needs Metal argument buffers enabled for descriptor indexing)" : ""));
                 return false;
             }
+
+            VkPhysicalDeviceVulkan12Features supported12 = VkPhysicalDeviceVulkan12Features.calloc(stack).sType$Default();
+            VkPhysicalDeviceFeatures2 supportedFeatures = VkPhysicalDeviceFeatures2.calloc(stack)
+                    .sType$Default()
+                    .pNext(supported12.address());
+            VK11.vkGetPhysicalDeviceFeatures2(physicalDevice, supportedFeatures);
+            separateDepthStencilLayouts = supported12.separateDepthStencilLayouts();
 
             // With the extension on, a portability feature counts as off unless it is enabled here, so every one the
             // device has is passed through. Shadow maps need mutableComparisonSamplers, for one
@@ -293,19 +283,20 @@ public class VulkanDevice {
         VK10.vkEnumeratePhysicalDevices(instance, pCount, pDevices);
 
         VkPhysicalDevice bestDevice = null;
-        int bestScore = -1;
+        long bestScore = -1;
+        boolean several = pDevices.capacity() > 1;
 
         for (int i = 0; i < pDevices.capacity(); i++) {
             VkPhysicalDevice pd = new VkPhysicalDevice(pDevices.get(i), instance);
             if (findQueueFamilies(stack, pd, surfaceHandle)) {
                 VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
                 VK10.vkGetPhysicalDeviceProperties(pd, props);
-
-                int score = 0;
-                if (props.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-                    score += 10000;
-                } else if (props.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-                    score += 1000;
+                List<String> missing = missingRequiredFeatures(stack, pd);
+                long vramMb = deviceLocalMemoryMb(stack, pd);
+                long score = deviceScore(props.deviceType(), props.deviceNameString(), missing.isEmpty(), vramMb);
+                if (several) {
+                    System.out.println("[VulkanDevice] Found GPU: " + props.deviceNameString() + " (" + vramMb + " MB"
+                            + (missing.isEmpty() ? "" : ", lacks " + String.join(", ", missing)) + ")");
                 }
 
                 if (score > bestScore) {
@@ -327,6 +318,67 @@ public class VulkanDevice {
         VK10.vkGetPhysicalDeviceProperties(physicalDevice, props);
         System.out.println("[VulkanDevice] Selected GPU: " + props.deviceNameString());
         return true;
+    }
+
+    /**
+     * Ranks a GPU the renderer could present with. A GPU that has every required feature always beats one that doesn't,
+     * so a Windows laptop whose discrete GPU stops at Vulkan 1.2 runs on its 1.3-capable integrated GPU instead of
+     * failing to start. Then discrete beats integrated beats the rest, the native driver beats Windows' Vulkan-on-D3D12
+     * compatibility layer (which lists the same GPU again), and more video memory breaks a tie. When no GPU qualifies,
+     * the ranking is by type as before and device creation reports what is missing.
+     */
+    static long deviceScore(int deviceType, String deviceName, boolean hasRequiredFeatures, long vramMb) {
+        long score = 0;
+        if (hasRequiredFeatures) score += 1_000_000_000L;
+        if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score += 100_000_000L;
+        else if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score += 10_000_000L;
+        if (deviceName == null || !deviceName.startsWith("Microsoft Direct3D12")) score += 5_000_000L;
+        score += Math.min(Math.max(vramMb, 0L), 4_000_000L);
+        return score;
+    }
+
+    /**
+     * Features the renderer can't run without: the bindless material table (descriptor indexing), sync2 barriers and
+     * submits, and the timeline-semaphore upload ring. Empty when {@code pd} has them all. A device below Vulkan 1.3
+     * reports just that, since its 1.3 feature struct can't be queried.
+     */
+    static List<String> missingRequiredFeatures(MemoryStack stack, VkPhysicalDevice pd) {
+        VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
+        VK10.vkGetPhysicalDeviceProperties(pd, props);
+        int api = props.apiVersion();
+        if (VK10.VK_API_VERSION_MAJOR(api) == 1 && VK10.VK_API_VERSION_MINOR(api) < 3) {
+            return List.of("Vulkan 1.3 (driver reports " + VK10.VK_API_VERSION_MAJOR(api) + "." + VK10.VK_API_VERSION_MINOR(api) + ")");
+        }
+        VkPhysicalDeviceVulkan13Features supported13 = VkPhysicalDeviceVulkan13Features.calloc(stack).sType$Default();
+        VkPhysicalDeviceVulkan12Features supported12 = VkPhysicalDeviceVulkan12Features.calloc(stack)
+                .sType$Default()
+                .pNext(supported13.address());
+        VkPhysicalDeviceFeatures2 supportedFeatures = VkPhysicalDeviceFeatures2.calloc(stack)
+                .sType$Default()
+                .pNext(supported12.address());
+        VK11.vkGetPhysicalDeviceFeatures2(pd, supportedFeatures);
+
+        List<String> missing = new ArrayList<>();
+        if (!supported12.runtimeDescriptorArray()) missing.add("runtimeDescriptorArray");
+        if (!supported12.descriptorBindingPartiallyBound()) missing.add("descriptorBindingPartiallyBound");
+        if (!supportedFeatures.features().shaderSampledImageArrayDynamicIndexing()) missing.add("shaderSampledImageArrayDynamicIndexing");
+        if (!supported12.timelineSemaphore()) missing.add("timelineSemaphore");
+        if (!supported13.synchronization2()) missing.add("synchronization2");
+        if (!supported13.dynamicRendering()) missing.add("dynamicRendering");
+        return missing;
+    }
+
+    /** Size of the largest device-local memory heap, in MB. */
+    private static long deviceLocalMemoryMb(MemoryStack stack, VkPhysicalDevice pd) {
+        VkPhysicalDeviceMemoryProperties mem = VkPhysicalDeviceMemoryProperties.malloc(stack);
+        VK10.vkGetPhysicalDeviceMemoryProperties(pd, mem);
+        long largest = 0;
+        for (int h = 0; h < mem.memoryHeapCount(); h++) {
+            if ((mem.memoryHeaps(h).flags() & VK10.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+                largest = Math.max(largest, mem.memoryHeaps(h).size());
+            }
+        }
+        return largest / (1024L * 1024L);
     }
 
     private boolean findQueueFamilies(MemoryStack stack, VkPhysicalDevice pd, long surfaceHandle) {

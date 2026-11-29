@@ -62,6 +62,8 @@ class SaveGameProcessTest {
                 Path.of(System.getProperty("retro.test.runtime", System.getProperty("java.home")), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED",
                 "-Duser.home=" + dir.resolve("home"),
+                // Windows keeps saves under %APPDATA%, which user.home does not move: point that at the temp folder too
+                "-D" + com.retro.engine.core.UserFolders.OVERRIDE_PROPERTY + "=" + dir.resolve("home").resolve("appdata"),
                 "-cp", System.getProperty("java.class.path"),
                 Main.class.getName(), "--headless", "--project", project.getPath(), "--frames", "30"));
         Path log = Files.createTempFile(dir, "run", ".log");

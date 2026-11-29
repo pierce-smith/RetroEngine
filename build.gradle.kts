@@ -93,6 +93,8 @@ tasks.withType<Test>().configureEach {
     // -PtestRuntime=<java home> runs the headless template tests on that runtime, e.g. the jlinked game runtime
     providers.gradleProperty("testRuntime").orNull?.let { systemProperty("retro.test.runtime", it) }
     systemProperty("user.home", layout.buildDirectory.dir("test-home").get().asFile.absolutePath)
+    // Windows puts game saves under %APPDATA%, which user.home doesn't move, so redirect that too
+    systemProperty("retroengine.userDataDir", layout.buildDirectory.dir("test-home/appdata").get().asFile.absolutePath)
     systemProperty("retro.test.engineVersion", project.version.toString())
     testLogging {
         events("failed", "skipped")

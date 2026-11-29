@@ -1,5 +1,7 @@
 package com.retro.engine.ecs.serialization;
 
+import com.retro.engine.core.AtomicFile;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -29,10 +31,10 @@ public final class SceneBackups {
         Files.deleteIfExists(olderFor(sceneFile, KEEP - 1).toPath());
         for (int age = KEEP - 2; age >= 1; age--) {
             File from = olderFor(sceneFile, age);
-            if (from.isFile()) Files.move(from.toPath(), olderFor(sceneFile, age + 1).toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (from.isFile()) AtomicFile.replace(from.toPath(), olderFor(sceneFile, age + 1).toPath());
         }
         File newest = newestFor(sceneFile);
-        if (newest.isFile()) Files.move(newest.toPath(), olderFor(sceneFile, 1).toPath(), StandardCopyOption.REPLACE_EXISTING);
+        if (newest.isFile()) AtomicFile.replace(newest.toPath(), olderFor(sceneFile, 1).toPath());
     }
 
     /**

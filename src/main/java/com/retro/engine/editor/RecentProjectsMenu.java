@@ -7,7 +7,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -150,7 +149,7 @@ public final class RecentProjectsMenu {
             Files.createDirectories(CONFIG.getParent());
             Path temp = CONFIG.resolveSibling(CONFIG.getFileName() + ".tmp");
             Files.writeString(temp, sb, StandardCharsets.UTF_8);
-            Files.move(temp, CONFIG, StandardCopyOption.REPLACE_EXISTING);
+            com.retro.engine.core.AtomicFile.replace(temp, CONFIG);
         } catch (IOException e) {
             System.err.println("[RecentProjects] Could not write " + CONFIG + ": " + e.getMessage());
         }

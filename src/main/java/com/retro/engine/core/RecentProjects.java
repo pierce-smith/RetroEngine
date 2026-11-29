@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -95,7 +94,7 @@ public final class RecentProjects {
             Files.createDirectories(FILE.getParent());
             Path temp = FILE.resolveSibling(FILE.getFileName() + ".tmp");
             Files.write(temp, paths, StandardCharsets.UTF_8);
-            Files.move(temp, FILE, StandardCopyOption.REPLACE_EXISTING);
+            AtomicFile.replace(temp, FILE);
         } catch (IOException e) {
             Log.error("RecentProjects", "Could not write " + FILE + ": " + e.getMessage());
         }

@@ -45,9 +45,11 @@ class SaveGameTest {
     private String levelA, levelB, prefab, script;
     private SceneWorld world;
     private String previousHome;
+    private String previousUserData;
 
     @BeforeEach
     void buildProject() throws IOException {
+        previousUserData = System.getProperty(UserFolders.OVERRIDE_PROPERTY);
         System.setProperty(UserFolders.OVERRIDE_PROPERTY, dir.resolve("appdata").toString());
         previousHome = System.getProperty("user.home");
         System.setProperty("user.home", dir.resolve("home").toString());
@@ -107,7 +109,8 @@ class SaveGameTest {
     void cleanUp() {
         if (world != null) world.stop();
         ScriptEngine.setProjectAssetsRoot(null);
-        System.clearProperty(UserFolders.OVERRIDE_PROPERTY);
+        if (previousUserData == null) System.clearProperty(UserFolders.OVERRIDE_PROPERTY);
+        else System.setProperty(UserFolders.OVERRIDE_PROPERTY, previousUserData);
         System.setProperty("user.home", previousHome);
     }
 

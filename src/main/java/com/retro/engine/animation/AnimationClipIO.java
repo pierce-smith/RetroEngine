@@ -1,12 +1,13 @@
 package com.retro.engine.animation;
 
+import com.retro.engine.core.AtomicFile;
+
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 
 /**
@@ -24,16 +25,12 @@ public final class AnimationClipIO {
     private AnimationClipIO() {}
 
     public static void save(File file, AnimationClip clip) throws IOException {
-        File parent = file.getAbsoluteFile().getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-            throw new IOException("Cannot create " + parent);
-        }
-        File temp = new File(file.getPath() + ".tmp");
-        try (DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(temp)))) {
+        // Through AtomicFile, not delete-then-rename: a crash between those two steps would lose the clip
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream dos = new DataOutputStream(bytes)) {
             write(dos, clip);
         }
-        if (file.exists() && !file.delete()) throw new IOException("Cannot replace " + file);
-        if (!temp.renameTo(file)) throw new IOException("Cannot write " + file);
+        AtomicFile.write(file, bytes.toByteArray());
     }
 
     public static AnimationClip load(File file) throws IOException {

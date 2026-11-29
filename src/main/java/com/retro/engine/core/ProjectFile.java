@@ -178,14 +178,7 @@ public final class ProjectFile {
         all[body.length + 2] = (byte) (c >>> 8);
         all[body.length + 3] = (byte) c;
 
-        File parent = file.getAbsoluteFile().getParentFile();
-        Path tmp = new File(parent, file.getName() + ".tmp").toPath();
-        Files.write(tmp, all);
-        try {
-            Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        }
+        AtomicFile.write(file, all);
     }
 
     private static File legacyFileFor(File dir, int tag) {

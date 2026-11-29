@@ -280,7 +280,13 @@ public class Main {
             java.nio.file.Files.createDirectories(dir);
             // Keep the previous session (usually the one that crashed) instead of truncating it on relaunch
             if (java.nio.file.Files.exists(log)) {
-                java.nio.file.Files.move(log, dir.resolve(safeName + ".log.1"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    com.retro.engine.core.AtomicFile.replace(log, dir.resolve(safeName + ".log.1"));
+                } catch (java.io.IOException inUse) {
+                    // Another copy of the game is still running and Windows can't move a file that is open. Write this
+                    // run's log beside it rather than losing it (javaw has no console to fall back on).
+                    log = dir.resolve(safeName + "-" + ProcessHandle.current().pid() + ".log");
+                }
             }
             java.io.OutputStream file = new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(log));
             System.setOut(new java.io.PrintStream(new Tee(System.out, file), true, java.nio.charset.StandardCharsets.UTF_8));

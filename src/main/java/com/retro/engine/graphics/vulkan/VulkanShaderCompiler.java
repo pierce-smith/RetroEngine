@@ -3,10 +3,8 @@ package com.retro.engine.graphics.vulkan;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
 /**
  * Editor shader hot reload: recompiles an edited GLSL source into the {@code <name>.spv} next to it with glslc, the
@@ -60,11 +58,7 @@ public final class VulkanShaderCompiler {
                     Files.deleteIfExists(temp);
                     return false;
                 }
-                try {
-                    Files.move(temp, out, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(temp, out, StandardCopyOption.REPLACE_EXISTING);
-                }
+                com.retro.engine.core.AtomicFile.replace(temp, out);
                 System.out.println("[VulkanShaderCompiler] Compiled " + source.getName() + " -> " + out.getFileName());
                 return true;
             } catch (IOException e) {

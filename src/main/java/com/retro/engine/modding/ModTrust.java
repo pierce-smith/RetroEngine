@@ -209,7 +209,7 @@ public final class ModTrust {
             try (OutputStream out = Files.newOutputStream(tmp)) {
                 p.store(out, "Mods whose code the player allowed: mod id = SHA-256 of the mod's code");
             }
-            Files.move(tmp, store.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            com.retro.engine.core.AtomicFile.replace(tmp, store.toPath());
         } catch (IOException e) {
             Log.warn("ModTrust", "Could not remember the allowed mods in " + store + ": " + e.getMessage());
         }

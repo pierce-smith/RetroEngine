@@ -262,7 +262,7 @@ public final class ModWorkspace {
         Files.createDirectories(patchFile.getParentFile().toPath());
         Path temp = patchFile.toPath().resolveSibling(patchFile.getName() + ".tmp");
         Files.writeString(temp, MiniJson.write(doc), StandardCharsets.UTF_8);
-        Files.move(temp, patchFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        com.retro.engine.core.AtomicFile.replace(temp, patchFile.toPath());
         loader.reindexPatches();
         return patchFile;
     }

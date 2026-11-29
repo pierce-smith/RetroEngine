@@ -46,15 +46,30 @@ public class AssetStreamer {
     }
 
     /** Pre-cooked .rpack for a raw asset path: the sidecar next to it, else the cooked mirror; null when neither exists. */
-    private static String findCookedPackage(String filePath) {
+    static String findCookedPackage(String filePath) {
         String sidecar = filePath + ".rpack";
         if (new File(sidecar).exists()) return sidecar;
         File assetsRoot = cookedAssetsRoot, cookedRoot = cookedOutputRoot;
         if (assetsRoot == null || cookedRoot == null) return null;
-        File raw = new File(filePath).getAbsoluteFile();
+        File raw = resolveAgainstAssets(filePath, assetsRoot);
         if (!raw.toPath().normalize().startsWith(assetsRoot.toPath().normalize())) return null;
         File cooked = com.retro.engine.assets.RpackCookerCli.cookedPathFor(assetsRoot, cookedRoot, raw);
         return cooked.isFile() ? cooked.getPath() : null;
+    }
+
+    /**
+     * An absolute file for an asset path. A relative one ("Assets/Textures/a.png" or "Textures/a.png") is taken from the
+     * game's Assets/ folder, never the working directory: the exporter strips raw sources that have a cooked package,
+     * so AssetDatabase hands those over still relative, and the working directory is wherever the player launched from
+     * (the .exe's folder from Explorer, "/" from Finder).
+     */
+    static File resolveAgainstAssets(String filePath, File assetsRoot) {
+        File f = new File(filePath);
+        if (f.isAbsolute()) return f.getAbsoluteFile();
+        String rel = filePath.trim().replace('\\', '/');
+        String prefix = AssetDatabase.ASSETS_DIR + "/";
+        if (rel.regionMatches(true, 0, prefix, 0, prefix.length())) rel = rel.substring(prefix.length());
+        return new File(assetsRoot, rel).getAbsoluteFile();
     }
 
     /** Reads a mesh on the calling thread, cooked package first, for systems that need its data rather than a GPU handle. */
