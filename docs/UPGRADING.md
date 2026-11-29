@@ -32,6 +32,11 @@ No file format changed. Behavior changes:
   Repack them to get those bones back.
 - **Vulkan frames in flight.** Vulkan now keeps three frames in flight, like Metal, so the CPU no longer waits for the
   GPU every frame. Nothing to change in your project.
+- **Script classes.** A script used both by entities placed in a scene and by a prefab was compiled twice, into two
+  classes, so its static fields weren't shared between the placed and the spawned copies. They now share one class,
+  compiled once. If a script relied on the split (two separate static counters, say), give each side its own field.
+  A prefab's `Assets/...` script path also now always means the open project's file, instead of possibly another
+  script with the same file name elsewhere under `Assets/`.
 - **Warnings.** Going over the animated-character cap or the 32 visible particle systems now logs one warning instead
   of nothing. See [LIMITS.md](LIMITS.md).
 

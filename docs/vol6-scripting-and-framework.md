@@ -78,11 +78,15 @@ Class<?> c = loader.loadClass(name);
 
 `ScriptEngine.compileAndLoadJavaFile` runs this once per script source:
 
-1. **Locate** the source. The lookup order is: explicit `scriptAssetPath`, the raw name, `<project>/Assets/Scripts/`,
-   anywhere under `<project>/Assets/`, then the working directory's `Assets/Scripts/`.
+1. **Locate** the source. The lookup order is: explicit `scriptAssetPath` (an `Assets/...` path is the open project's),
+   the raw name, `<project>/Assets/Scripts/`, anywhere under `<project>/Assets/`, then the working directory's
+   `Assets/Scripts/`.
 2. **Read the `package`** declaration so the right fully qualified name can be loaded.
 3. **Compile** the source against the engine's class path, under an explicit parent class loader.
-4. **Cache** the class in `compiledClassCache`. A failed compile goes into `failedScriptCache`, so a broken script
+4. **Cache** the class in `compiledClassCache`, keyed by class name and source file. The file is keyed as its
+   `Assets/...` path however the component spelled it (scenes load absolute paths, prefabs keep `Assets/...`), so
+   every entity running one source file shares one class and its static fields. Scripts with the same name in
+   different folders stay separate classes. A failed compile goes into `failedScriptCache`, so a broken script
    isn't recompiled and re-logged every frame. The component is disabled until Play stops.
 
 Compile errors are logged as `File.java:line: message`, one line per error.
