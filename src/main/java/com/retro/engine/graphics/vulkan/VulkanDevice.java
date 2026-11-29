@@ -317,6 +317,7 @@ public class VulkanDevice {
         VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
         VK10.vkGetPhysicalDeviceProperties(physicalDevice, props);
         System.out.println("[VulkanDevice] Selected GPU: " + props.deviceNameString());
+        com.retro.engine.core.AboutInfo.setGpuName(props.deviceNameString());
         return true;
     }
 

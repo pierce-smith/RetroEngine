@@ -45,6 +45,7 @@ public class MainMenuBar {
             case EDIT -> -0.61f;
             case ENTITY -> -0.50f;
             case VIEW -> -0.37f;
+            case HELP -> -0.26f;
             default -> -0.72f;
         };
     }
@@ -54,11 +55,15 @@ public class MainMenuBar {
             case EDIT -> -0.51f;
             case ENTITY -> -0.38f;
             case VIEW -> -0.27f;
+            case HELP -> -0.16f;
             default -> -0.62f;
         };
     }
 
-    private static final DropdownMenu[] MENUS = { DropdownMenu.FILE, DropdownMenu.EDIT, DropdownMenu.ENTITY, DropdownMenu.VIEW };
+    private static final DropdownMenu[] MENUS = { DropdownMenu.FILE, DropdownMenu.EDIT, DropdownMenu.ENTITY, DropdownMenu.VIEW, DropdownMenu.HELP };
+
+    /** HELP rows: 0 = About RetroEngine. */
+    public static final int HELP_ABOUT = 0;
 
     /** Menu whose title spans ndcX, or NONE. */
     public static DropdownMenu titleAt(float ndcX) {
@@ -74,6 +79,7 @@ public class MainMenuBar {
             case EDIT -> 3;
             case ENTITY -> 4;
             case VIEW -> 4;
+            case HELP -> HELP_ABOUT + 1;
             default -> 0;
         };
     }
@@ -166,6 +172,7 @@ public class MainMenuBar {
         renderMenuTitle(buffer, "EDIT", DropdownMenu.EDIT, activeMenu);
         renderMenuTitle(buffer, "ENTITY", DropdownMenu.ENTITY, activeMenu);
         renderMenuTitle(buffer, "VIEW", DropdownMenu.VIEW, activeMenu);
+        renderMenuTitle(buffer, "HELP", DropdownMenu.HELP, activeMenu);
 
         renderPlayControls(buffer, playState);
 
@@ -291,6 +298,7 @@ public class MainMenuBar {
                 renderDropdownItem(buffer, menu, 2, hover, "Reset Dock Layout", null, true);
                 renderDropdownItem(buffer, menu, 3, hover, "NavMesh Baker", null, true);
             }
+            case HELP -> renderDropdownItem(buffer, menu, HELP_ABOUT, hover, "About RetroEngine...", null, true);
             default -> {}
         }
         if (menu == DropdownMenu.FILE && recentFlyoutOpen) renderRecentFlyout(buffer, hoverX, hoverY);

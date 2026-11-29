@@ -113,6 +113,7 @@ Before this change, `int` fields were shown read-only.
 | EDIT   | Undo, Redo, Delete Selected |
 | ENTITY | Spawn 3D Cube, Spawn Light Source, Spawn Camera, Save Selected as Prefab… |
 | VIEW   | Reset Viewport Camera, Show/Hide 3D Grid, Reset Dock Layout, **NavMesh Baker** |
+| HELP   | About RetroEngine… (a native message box with the version, build, graphics API and GPU, Java runtime and OS) |
 
 ### 1.4 `EngineConsolePanel`
 

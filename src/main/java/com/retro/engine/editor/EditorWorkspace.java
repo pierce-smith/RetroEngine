@@ -58,7 +58,7 @@ public class EditorWorkspace {
 
     public enum GizmoMode { TRANSLATE, ROTATE, SCALE }
     public enum GizmoAxis { NONE, X, Y, Z, CENTER }
-    public enum DropdownMenu { NONE, FILE, EDIT, ENTITY, VIEW }
+    public enum DropdownMenu { NONE, FILE, EDIT, ENTITY, VIEW, HELP }
     public enum ModalState { NONE, ASSET_PICKER, PARENT_PICKER, BUILD_EXPORTER, PROJECT_SETTINGS }
     public enum WorkspaceTab { SCENE_3D, ANIMATOR }
 
@@ -631,6 +631,15 @@ public class EditorWorkspace {
                 return null;
             });
         return true;
+    }
+
+    /** Help > About: version, build, graphics, Java and OS in a native message box, off the main thread. */
+    public void showAbout() {
+        String text = com.retro.engine.core.AboutInfo.text();
+        runNativeDialogAsync(() -> {
+            NativeFileDialog.showInfo(com.retro.engine.core.AboutInfo.TITLE, text);
+            return Boolean.TRUE;
+        }, closed -> {});
     }
 
     private static final String[] SCENE_EXT = {"rscene"};

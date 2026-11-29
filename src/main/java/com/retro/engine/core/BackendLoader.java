@@ -137,6 +137,7 @@ public class BackendLoader {
                 Log.info("HostBoot", "Initializing backend instance...");
                 if (backend.initialize(windowInfo)) {
                     this.activeBackend = backend;
+                    AboutInfo.setGraphicsApi(className.contains(".metal.") ? "Metal 3" : "Vulkan 1.3");
                     Log.info("HostBoot", "Successfully initialized backend: " + backend.getDeviceName());
                     return true;
                 } else {
