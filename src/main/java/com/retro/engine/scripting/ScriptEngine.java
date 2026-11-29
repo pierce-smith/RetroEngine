@@ -34,6 +34,10 @@ public class ScriptEngine {
     // Negative failure cache preventing hot-loop re-compilation/re-resolution on every frame tick
     private static final Set<String> failedScriptCache = ConcurrentHashMap.newKeySet();
 
+    // Script path as a component spells it -> its cache key spelling (sourceKey); depends on the project root
+    private static final Map<String, String> sourceKeys = new ConcurrentHashMap<>();
+    private static final String ASSETS_PREFIX = "Assets/";
+
     // Every script error since the process started, so headless test runs can fail on them
     private static final java.util.concurrent.atomic.AtomicInteger failureCount = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -66,6 +70,7 @@ public class ScriptEngine {
         compiledClassCache.clear();
         ScriptPrecompiler.clear();
         failedScriptCache.clear();
+        sourceKeys.clear();
         if (scriptClassLoader != null) {
             try {
                 scriptClassLoader.close();
@@ -485,9 +490,37 @@ public class ScriptEngine {
         return null;
     }
 
-    /** Scripts in different folders can share a class name, so the source path is part of the cache key when known. */
+    /**
+     * Scripts in different folders can share a class name, so the source path is part of the cache key when known.
+     * The path is keyed in one spelling (see {@link #sourceKey}): a scene resolves its script paths to absolute ones
+     * and a prefab keeps "Assets/...", and the same file under two keys compiled twice, into two classes whose static
+     * fields weren't shared between scene-placed and spawned copies.
+     */
     private static String cacheKey(String className, String sourcePathHint) {
-        return (sourcePathHint == null || sourcePathHint.isBlank()) ? className : className + "@" + sourcePathHint.trim();
+        if (sourcePathHint == null || sourcePathHint.isBlank()) return className;
+        return className + "@" + sourceKeys.computeIfAbsent(sourcePathHint, ScriptEngine::sourceKey);
+    }
+
+    /**
+     * One spelling per script source: "Assets/..." for a file in the open project (absolute, relative, or a stale absolute
+     * path from another machine whose Assets/ part exists here), otherwise the path as given with forward slashes.
+     */
+    static String sourceKey(String sourcePathHint) {
+        String path = sourcePathHint.trim().replace('\\', '/');
+        if (path.startsWith(ASSETS_PREFIX)) return path;
+        String root = projectAssetsRoot;
+        if (root == null) return path;
+        try {
+            java.nio.file.Path assets = java.nio.file.Path.of(root).toAbsolutePath().normalize();
+            java.nio.file.Path file = java.nio.file.Path.of(path).toAbsolutePath().normalize();
+            if (file.startsWith(assets)) return ASSETS_PREFIX + assets.relativize(file).toString().replace('\\', '/');
+        } catch (java.nio.file.InvalidPathException ignored) {}
+        int assets = path.lastIndexOf("/" + ASSETS_PREFIX);
+        if (assets >= 0) {
+            String rest = path.substring(assets + 1 + ASSETS_PREFIX.length());
+            if (new File(root, rest).isFile()) return ASSETS_PREFIX + rest;
+        }
+        return path;
     }
 
     private static boolean isKeyOf(String key, String className) {
@@ -634,10 +667,15 @@ public class ScriptEngine {
     /** Source lookup order: explicit asset path, raw name, project Assets/Scripts, project Assets/ tree, working-dir Assets/Scripts. */
     private static File locateScriptSource(String rawName, String sourcePathHint, String javaFileName) {
         if (sourcePathHint != null && !sourcePathHint.trim().isEmpty()) {
+            String path = sourcePathHint.trim().replace('\\', '/');
+            // Prefabs store "Assets/...": that's the open project's, not whatever Assets/ the working directory has
+            if (path.startsWith(ASSETS_PREFIX) && projectAssetsRoot != null) {
+                File inProject = new File(projectAssetsRoot, path.substring(ASSETS_PREFIX.length()));
+                if (inProject.isFile()) return inProject;
+            }
             File hint = new File(sourcePathHint.trim());
             if (hint.isFile()) return hint;
             // Scenes store absolute paths, which go stale in an export or a moved project: keep the part under Assets/
-            String path = sourcePathHint.trim().replace('\\', '/');
             int assets = path.lastIndexOf("/Assets/");
             if (assets >= 0 && projectAssetsRoot != null) {
                 File moved = new File(projectAssetsRoot, path.substring(assets + "/Assets/".length()));
